@@ -45,6 +45,13 @@ DEFAULT_WEB_ADDR="0.0.0.0"
 DEFAULT_ADMIN_USER="admin"
 DEFAULT_RUN_USER="frp"
 DEFAULT_LOG_MAX_DAYS=7
+
+# token（auth.token）自动生成参数：交互安装时可选长度，直接回车取 DEFAULT_TOKEN_LEN
+TOKEN_MIN_LEN=8             # 最小长度（与 check_token 的下限保持一致）
+TOKEN_MAX_LEN=128           # 最大长度（openssl rand -hex 可满足）
+DEFAULT_TOKEN_LEN=32        # 直接回车时的默认长度
+TOKEN_LEN_CHOICES=(8 16 32 64 128)   # 长度菜单选项
+
 # 传输层参数默认值（交互安装时直接回车即采用这些值）
 DEFAULT_TCP_MUX="true"
 DEFAULT_MAX_POOL_COUNT=5
@@ -129,6 +136,7 @@ UPDATE_TARGET=""
 # 交互/校验辅助
 FIELD_VALUE=""
 CHECK_ERR=""
+GEN_TOKEN=""        # gen_token_checked 的生成结果
 
 # ---------------------------------------------------------------------------
 # 帮助
@@ -156,7 +164,9 @@ install / uninstall 选项:
       --web-addr <ip>        Dashboard 监听地址                  默认: $DEFAULT_WEB_ADDR
   -u, --admin-user <name>    Dashboard 登录账户                  默认: $DEFAULT_ADMIN_USER
   -P, --admin-password <pwd> Dashboard 登录密码                  默认: 自动生成强密码
-  -t, --token <token>        frpc 连接服务端使用的 auth token   默认: 自动生成 32 位
+  -t, --token <token>        frpc 连接服务端使用的 auth token（手动指定，至少 $TOKEN_MIN_LEN 位）
+                            交互安装时可选择「自动生成（默认）/ 手动填写」，
+                            自动生成可选 ${TOKEN_LEN_CHOICES[*]} 位，直接回车 = $DEFAULT_TOKEN_LEN 位
       --run-user <user>      服务运行用户（root 表示用 root 运行）默认: $DEFAULT_RUN_USER
       --log-max-days <n>     日志保留天数                        默认: $DEFAULT_LOG_MAX_DAYS
       --download-base <url>  安装包下载前缀（可指向镜像/代理）    默认: GitHub Releases
@@ -226,17 +236,28 @@ check_password() {
 check_token() {
   local t="$1"
   CHECK_ERR=""
-  if (( ${#t} < 8 )); then CHECK_ERR="token 长度至少 8 位（当前 ${#t} 位）"; return 1; fi
+  if (( ${#t} < TOKEN_MIN_LEN )); then
+    CHECK_ERR="token 长度至少 ${TOKEN_MIN_LEN} 位（当前 ${#t} 位）"; return 1
+  fi
+  if (( ${#t} > TOKEN_MAX_LEN )); then
+    CHECK_ERR="token 长度不能超过 ${TOKEN_MAX_LEN} 位（当前 ${#t} 位）"; return 1
+  fi
   if [[ "$t" == *'"'* || "$t" == *'\'* ]]; then CHECK_ERR="token 不能包含双引号或反斜杠"; return 1; fi
   return 0
 }
 
-check_token_length() { # 生成 token 时用户输入的长度数字，范围 1-64
+check_token_length() { # 自动生成 token 时的长度数字，范围 $TOKEN_MIN_LEN-$TOKEN_MAX_LEN
   local n="$1"
   CHECK_ERR=""
-  if [[ ! "$n" =~ ^[0-9]+$ ]]; then CHECK_ERR="token 长度必须为 1-64 的整数"; return 1; fi
-  if [[ "$n" =~ ^0 ]]; then CHECK_ERR="token 长度必须为 1-64 的整数"; return 1; fi
-  if (( 10#$n < 1 || 10#$n > 64 )); then CHECK_ERR="token 长度范围 1-64（当前 $n）"; return 1; fi
+  if [[ ! "$n" =~ ^[0-9]+$ ]]; then
+    CHECK_ERR="token 长度必须为 ${TOKEN_MIN_LEN}-${TOKEN_MAX_LEN} 的整数"; return 1
+  fi
+  if [[ "$n" =~ ^0 ]]; then
+    CHECK_ERR="token 长度必须为 ${TOKEN_MIN_LEN}-${TOKEN_MAX_LEN} 的整数"; return 1
+  fi
+  if (( 10#$n < TOKEN_MIN_LEN || 10#$n > TOKEN_MAX_LEN )); then
+    CHECK_ERR="token 长度范围 ${TOKEN_MIN_LEN}-${TOKEN_MAX_LEN}（当前 $n）"; return 1
+  fi
   return 0
 }
 
@@ -378,13 +399,15 @@ gen_password() { # 16 位强密码
   printf '%s' "$s"
 }
 
-gen_token() { # $1=长度(1-64)，缺省/非法时按 32 处理
-  local n="${1:-32}" t=""
-  if [[ ! "$n" =~ ^[0-9]+$ ]]; then n=32; fi
+gen_token() { # $1=长度($TOKEN_MIN_LEN-$TOKEN_MAX_LEN)，缺省/非法时按 $DEFAULT_TOKEN_LEN 处理
+  local n="${1:-$DEFAULT_TOKEN_LEN}" t="" bytes
+  if [[ ! "$n" =~ ^[0-9]+$ ]]; then n="$DEFAULT_TOKEN_LEN"; fi
   n=$((10#$n))
-  if (( n < 1 || n > 64 )); then n=32; fi
+  if (( n < TOKEN_MIN_LEN || n > TOKEN_MAX_LEN )); then n="$DEFAULT_TOKEN_LEN"; fi
   if command -v openssl >/dev/null 2>&1; then
-    t="$(openssl rand -hex 32)"          # 生成 64 个十六进制字符
+    # openssl rand -hex <bytes> 输出 bytes*2 个十六进制字符，按需截取即可得到任意长度
+    bytes=$(( (n + 1) / 2 ))
+    t="$(openssl rand -hex "$bytes")"
     printf '%s' "${t:0:n}"
   else
     while [[ ${#t} -lt $n ]]; do
@@ -392,6 +415,25 @@ gen_token() { # $1=长度(1-64)，缺省/非法时按 32 处理
     done
     printf '%s' "${t:0:n}"
   fi
+}
+
+gen_token_checked() { # $1=期望长度；生成并校验长度完全一致，结果写入 GEN_TOKEN（最多重试 3 次）
+  local want="${1:-}" want_n=0 got="" tries=0
+  GEN_TOKEN=""
+  if [[ ! "$want" =~ ^[0-9]+$ ]]; then
+    CHECK_ERR="token 长度必须为整数（收到: ${want:-空}）"; return 1
+  fi
+  want_n=$((10#$want))
+  while (( tries < 3 )); do
+    got="$(gen_token "$want_n")"
+    if (( ${#got} == want_n )); then
+      GEN_TOKEN="$got"
+      return 0
+    fi
+    tries=$((tries + 1))
+  done
+  CHECK_ERR="生成结果长度为 ${#got} 位，与所选 ${want_n} 位不一致"
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -1418,33 +1460,142 @@ ask_bool() { # $1=label $2=当前值(true/false)；回车保持默认
   done
 }
 
-ask_token() { # $1=当前 token；回车保留，输入长度重新生成，输入 r 重新生成 32 位
-  local cur="${1:-}" val
+ask_token() { # $1=当前 token
+  # 两种模式：1) 自动生成（默认） 2) 手动填写；已有 token 时额外提供 3) 保留当前值
+  local cur="${1:-}" val mode="" len n i default_mode="auto" mark_keep=""
+
+  if [[ -n "$cur" ]]; then
+    default_mode="keep"   # 已存在 token 时默认保留，避免误换掉正在使用的 token
+    mark_keep="（默认）"
+  fi
+
+  printf '\n%s【frpc 连接 token（auth.token）设置】%s\n' "$C_BLD" "$C_RST" >&2
+  if [[ -n "$cur" ]]; then
+    printf '  当前 token    : %s\n' "$(mask_secret "$cur")" >&2
+  else
+    printf '  当前 token    : 无（将自动生成或手动填写）\n' >&2
+  fi
+
+  # ---------------- 1) 选择模式 ----------------
+  if [[ -n "$cur" ]]; then
+    printf '  1) 自动生成随机 token\n' >&2
+    printf '  2) 手动填写 token\n' >&2
+    printf '  3) 保留当前 token%s\n' "$mark_keep" >&2
+    printf '  请选择模式 [1/2/3，回车=3 保留当前值]: ' >&2
+  else
+    printf '  1) 自动生成随机 token（默认）\n' >&2
+    printf '  2) 手动填写 token\n' >&2
+    printf '  请选择模式 [1/2，回车=1 自动生成]: ' >&2
+  fi
   while true; do
-    if [[ -n "$cur" ]]; then
-      printf '%s%s%s [回车保留当前: %s]: ' "$C_BLD" "frpc 连接 token" "$C_RST" "$(mask_secret "$cur")" >&2
-    else
-      printf '%s%s%s [回车自动生成 32 位]: ' "$C_BLD" "frpc 连接 token" "$C_RST" >&2
-    fi
     IFS= read -r val || true
     if [[ -z "$val" ]]; then
-      if [[ -n "$cur" ]]; then AUTH_TOKEN="$cur"; else AUTH_TOKEN="$(gen_token 32)"; fi
-      return 0
+      if [[ "$default_mode" == "keep" ]]; then val=3; else val=1; fi
     fi
     case "$val" in
-      r|R) AUTH_TOKEN="$(gen_token 32)"; return 0 ;;
-      *[!0-9]*)
-        printf '%s✗ 请输入 1-64 的数字按该长度重新生成、输入 r 重新生成 32 位，或回车保留当前值%s\n' \
-          "$C_RED" "$C_RST" >&2
-        continue
+      1) mode="auto"; break ;;
+      2) mode="manual"; break ;;
+      3)
+        if [[ -n "$cur" ]]; then
+          AUTH_TOKEN="$cur"
+          printf '  %s✓ 已保留当前 token（长度 %d）%s\n' "$C_GRN" "${#AUTH_TOKEN}" "$C_RST" >&2
+          return 0
+        fi
+        printf '  %s✗ 当前没有可保留的 token，请输入 1 或 2%s\n' "$C_RED" "$C_RST" >&2
+        ;;
+      *)
+        printf '  %s✗ 无效选择，请输入 1、2%s\n' "$C_RED" "$C_RST" >&2
         ;;
     esac
-    if check_token_length "$val"; then
-      AUTH_TOKEN="$(gen_token "$val")"
-      return 0
-    fi
-    printf '%s✗ %s%s\n' "$C_RED" "$CHECK_ERR" "$C_RST" >&2
+    printf '  请重新选择: ' >&2
   done
+
+  # ---------------- 2) 手动填写 ----------------
+  if [[ "$mode" == "manual" ]]; then
+    while true; do
+      if [[ -n "$cur" ]]; then
+        printf '  请输入 token（%d-%d 位，不能含双引号或反斜杠；回车=保留当前值）: ' \
+          "$TOKEN_MIN_LEN" "$TOKEN_MAX_LEN" >&2
+      else
+        printf '  请输入 token（%d-%d 位，不能含双引号或反斜杠）: ' \
+          "$TOKEN_MIN_LEN" "$TOKEN_MAX_LEN" >&2
+      fi
+      IFS= read -r val || true
+      if [[ -z "$val" ]]; then
+        if [[ -n "$cur" ]]; then
+          AUTH_TOKEN="$cur"
+          printf '  %s✓ 已保留当前 token（长度 %d）%s\n' "$C_GRN" "${#AUTH_TOKEN}" "$C_RST" >&2
+          return 0
+        fi
+        printf '  %s✗ token 不能为空%s\n' "$C_RED" "$C_RST" >&2
+        continue
+      fi
+      if check_token "$val"; then
+        AUTH_TOKEN="$val"
+        printf '  %s✓ 已采用手动填写的 token（长度 %d）%s\n' "$C_GRN" "${#AUTH_TOKEN}" "$C_RST" >&2
+        return 0
+      fi
+      printf '  %s✗ %s%s\n' "$C_RED" "$CHECK_ERR" "$C_RST" >&2
+    done
+  fi
+
+  # ---------------- 3) 自动生成：选择长度 ----------------
+  printf '\n  自动生成模式：请选择 token 长度\n' >&2
+  for i in "${!TOKEN_LEN_CHOICES[@]}"; do
+    len="${TOKEN_LEN_CHOICES[$i]}"
+    if (( len == DEFAULT_TOKEN_LEN )); then
+      printf '    %d) %d 位（默认）\n' "$((i + 1))" "$len" >&2
+    else
+      printf '    %d) %d 位\n' "$((i + 1))" "$len" >&2
+    fi
+  done
+  printf '    也可直接输入 %d-%d 之间的长度值（如 48）\n' "$TOKEN_MIN_LEN" "$TOKEN_MAX_LEN" >&2
+  if ! command -v openssl >/dev/null 2>&1; then
+    printf '  %s提示：未检测到 openssl，将改用 /dev/urandom 生成等长随机串%s\n' "$C_YEL" "$C_RST" >&2
+  fi
+
+  while true; do
+    printf '  请选择长度 [回车=%d 位]: ' "$DEFAULT_TOKEN_LEN" >&2
+    IFS= read -r val || true
+    if [[ -z "$val" ]]; then
+      len="$DEFAULT_TOKEN_LEN"
+      break
+    fi
+    if [[ "$val" =~ ^[0-9]+$ ]]; then
+      n=$((10#$val))
+      # 先按菜单序号解析（1 -> 8 位 ... 5 -> 128 位）
+      if (( n >= 1 && n <= ${#TOKEN_LEN_CHOICES[@]} )); then
+        len="${TOKEN_LEN_CHOICES[$((n - 1))]}"
+        break
+      fi
+      # 再按直接输入的长度值解析
+      if check_token_length "$val"; then
+        len="$n"
+        break
+      fi
+    else
+      CHECK_ERR="请输入序号 1-${#TOKEN_LEN_CHOICES[@]}，或 ${TOKEN_MIN_LEN}-${TOKEN_MAX_LEN} 之间的长度数字"
+    fi
+    printf '  %s✗ %s%s\n' "$C_RED" "$CHECK_ERR" "$C_RST" >&2
+  done
+
+  # ---------------- 4) 生成并校验长度 ----------------
+  if ! gen_token_checked "$len"; then
+    printf '  %s✗ %s，改用默认 %d 位重试%s\n' "$C_RED" "$CHECK_ERR" "$DEFAULT_TOKEN_LEN" "$C_RST" >&2
+    len="$DEFAULT_TOKEN_LEN"
+    gen_token_checked "$len" || die "token 生成失败：$CHECK_ERR"
+  fi
+  AUTH_TOKEN="$GEN_TOKEN"
+
+  if (( ${#AUTH_TOKEN} != len )); then
+    die "token 长度校验失败：期望 ${len} 位，实际 ${#AUTH_TOKEN} 位"
+  fi
+  if ! check_token "$AUTH_TOKEN"; then
+    die "token 校验失败：$CHECK_ERR"
+  fi
+
+  printf '  %s✓ 已自动生成 token：长度 %d 位（已校验与所选长度一致），掩码 %s****%s%s\n' \
+    "$C_GRN" "${#AUTH_TOKEN}" "${AUTH_TOKEN:0:2}" "${AUTH_TOKEN: -2}" "$C_RST" >&2
 }
 
 # 传输层参数展示：$1..$5 为要展示的取值
