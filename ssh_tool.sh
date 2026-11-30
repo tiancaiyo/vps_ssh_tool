@@ -401,170 +401,104 @@ frp_menu() {
 
 
 # ============================================================
-# Lucky 一键安装
+# Lucky 管理（统一调用仓库内 lucky_install.sh）
+#   菜单 18 的全部功能（安装 / 运行状态 / 开机自启 / 卸载）
+#   均由 lucky_install.sh 提供，此处只负责定位并启动它。
 # ============================================================
-LUCKY_SCRIPT="/tmp/install.sh"
+LUCKY_INSTALLER_NAME="lucky_install.sh"
+LUCKY_INSTALLER="/tmp/lucky_install.sh"
+LUCKY_INSTALLER_RAW="https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh"
 
-lucky_has_cmd() {
-    command -v "$1" >/dev/null 2>&1
-}
+# 记录 ssh_tool.sh 自身所在目录（供直接运行本仓库脚本时复用同目录文件）
+SSH_TOOL_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    SSH_TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+fi
 
-lucky_check_tools() {
-    if lucky_has_cmd curl || lucky_has_cmd wget; then
-        return 0
-    fi
-    echo -e "${red}未检测到 curl 或 wget，请先安装后再试${re}"
-    echo "  Ubuntu/Debian: apt-get install -y curl wget"
-    echo "  CentOS/Rocky : yum install -y curl wget"
-    return 1
-}
-
-lucky_download() { # $1=协议(https/http) $2=下载工具(curl/wget)；成功返回 0
-    local proto="$1" tool="$2" url
-    url="${proto}://release.66666.host"
-    rm -f "$LUCKY_SCRIPT"
-    if [[ "$tool" == "curl" ]]; then
-        echo "  URL=\"$url\"; curl -o /tmp/install.sh \"\$URL/install.sh\" && sh /tmp/install.sh \"\$URL\""
-        curl -o "$LUCKY_SCRIPT" "$url/install.sh" >/dev/null 2>&1 || return 1
-    else
-        echo "  URL=\"$url\"; wget -O /tmp/install.sh \"\$URL/install.sh\" && sh /tmp/install.sh \"\$URL\""
-        wget -O "$LUCKY_SCRIPT" "$url/install.sh" >/dev/null 2>&1 || return 1
-    fi
-    if [[ ! -s "$LUCKY_SCRIPT" ]]; then
-        return 1
-    fi
-    # 防止把 404/HTML 错误页当作脚本执行
-    if head -c 200 "$LUCKY_SCRIPT" 2>/dev/null | grep -qi '<html'; then
-        rm -f "$LUCKY_SCRIPT"
-        return 1
-    fi
+lucky_installer_valid() { # $1=文件路径；校验是否为可用的 lucky_install.sh
+    [[ -s "$1" ]] || return 1
+    head -c 200 "$1" 2>/dev/null | grep -qi '<html' && return 1
+    grep -q 'Lucky 管理菜单' "$1" 2>/dev/null || return 1
     return 0
 }
 
-lucky_execute() { # $1=协议 $2=工具；0=安装成功 2=下载失败 其他=安装脚本返回码
-    local proto="$1" tool="$2" url rc
-    url="${proto}://release.66666.host"
-    echo -e "${yellow}安装源: ${proto} + ${tool}${re}"
-    if ! lucky_download "$proto" "$tool"; then
-        echo -e "${red}下载失败: $url/install.sh${re}"
-        return 2
-    fi
-    sh "$LUCKY_SCRIPT" "$url"
-    rc=$?
-    rm -f "$LUCKY_SCRIPT"
-    return $rc
-}
-
-lucky_report() { # $1=结果码
-    echo
-    echo "------------------------"
-    if [[ "${1:-1}" -eq 0 ]]; then
-        echo -e "${green}Lucky 安装脚本执行完成${re}"
-        if lucky_has_cmd systemctl && systemctl is-active lucky >/dev/null 2>&1; then
-            echo -e "${green}lucky 服务状态: running${re}"
-        elif pgrep -f "[l]ucky" >/dev/null 2>&1; then
-            echo -e "${green}lucky 进程已启动${re}"
-        else
-            echo -e "${yellow}未检测到 lucky 服务/进程，请查看上方安装输出确认启动状态${re}"
-        fi
-        echo "面板地址与初始账户请以安装脚本输出为准（默认 http://服务器IP:16601）"
-    else
-        echo -e "${red}Lucky 安装失败（返回码 $1）${re}"
-        echo "可手动重试以下任一命令："
-        echo "  URL=\"https://release.66666.host\"; curl -o /tmp/install.sh \"\$URL/install.sh\" && sh /tmp/install.sh \"\$URL\""
-        echo "  URL=\"https://release.66666.host\"; wget -O /tmp/install.sh \"\$URL/install.sh\" && sh /tmp/install.sh \"\$URL\""
-        echo "  URL=\"http://release.66666.host\";  curl -o /tmp/install.sh \"\$URL/install.sh\" && sh /tmp/install.sh \"\$URL\""
-        echo "  URL=\"http://release.66666.host\";  wget -O /tmp/install.sh \"\$URL/install.sh\" && sh /tmp/install.sh \"\$URL\""
-    fi
-    echo "------------------------"
-}
-
-lucky_install_auto() { # 优先 HTTPS，curl 优先于 wget
-    local proto tool rc=1
-    echo -e "${yellow}自动模式：优先 HTTPS，curl 优先于 wget${re}"
-    echo
+lucky_fetch_installer() { # 从 GitHub 拉取 lucky_install.sh（https/http × curl/wget 回退）
+    local base tool proto url
     for proto in https http; do
         for tool in curl wget; do
-            lucky_has_cmd "$tool" || continue
-            lucky_execute "$proto" "$tool"
-            rc=$?
-            if [[ $rc -eq 0 ]]; then
-                lucky_report 0
-                return 0
-            elif [[ $rc -eq 2 ]]; then
-                echo -e "${yellow}该安装源不可用，尝试下一个…${re}"
-                echo
-                continue
+            command -v "$tool" >/dev/null 2>&1 || continue
+            url="${LUCKY_INSTALLER_RAW}"
+            [[ "$proto" == "https" ]] || url="${url/https:\/\//http:\/\/}"
+            rm -f "$LUCKY_INSTALLER"
+            if [[ "$tool" == "curl" ]]; then
+                curl -fsSL --max-time 60 -o "$LUCKY_INSTALLER" "$url" >/dev/null 2>&1 || continue
             else
-                lucky_report "$rc"
-                return 1
+                wget -q -T 60 -O "$LUCKY_INSTALLER" "$url" >/dev/null 2>&1 || continue
             fi
+            if lucky_installer_valid "$LUCKY_INSTALLER"; then
+                echo -e "${green}已下载 lucky_install.sh（${proto} + ${tool}）${re}"
+                return 0
+            fi
+            rm -f "$LUCKY_INSTALLER"
         done
     done
-    lucky_report 1
     return 1
 }
 
-lucky_manual() { # $1=协议 $2=工具
-    local rc
-    lucky_check_tools || return 1
-    if ! lucky_has_cmd "$2"; then
-        echo -e "${red}未检测到 $2，请改用其它安装源${re}"
-        return 1
+lucky_prepare_installer() { # 定位或下载 lucky_install.sh；成功返回 0
+    local p
+    for p in \
+        "${SSH_TOOL_DIR:+$SSH_TOOL_DIR/$LUCKY_INSTALLER_NAME}" \
+        "/usr/local/bin/$LUCKY_INSTALLER_NAME" \
+        "/usr/bin/$LUCKY_INSTALLER_NAME" \
+        "${HOME:-/root}/$LUCKY_INSTALLER_NAME" \
+        "./$LUCKY_INSTALLER_NAME"; do
+        [[ -n "$p" ]] || continue
+        if lucky_installer_valid "$p"; then
+            LUCKY_INSTALLER="$p"
+            return 0
+        fi
+    done
+    if lucky_installer_valid "$LUCKY_INSTALLER"; then
+        return 0
     fi
-    lucky_execute "$1" "$2"
-    rc=$?
-    [[ "$rc" -eq 2 ]] && rc=1
-    lucky_report "$rc"
-    [[ "$rc" -eq 0 ]]
+    lucky_fetch_installer || return 1
+    return 0
 }
 
 lucky_menu() {
-    while true; do
-        clear
-        echo -e "${skyblue}▶ 一键安装 Lucky${re}"
-        echo "------------------------"
-        echo "Lucky: 反向代理 / 端口转发 / 内网穿透 / 动态域名 / 自动证书"
-        echo "------------------------"
-        echo -e "${green} 1. 自动安装（优先 HTTPS，自动选择 curl/wget）${re}"
-        echo -e "${green} 2. HTTPS + curl${re}"
-        echo -e "${green} 3. HTTPS + wget${re}"
-        echo -e "${green} 4. HTTP  + curl${re}"
-        echo -e "${green} 5. HTTP  + wget${re}"
-        echo "------------------------"
-        echo -e "${skyblue} 0. 返回主菜单${re}"
-        echo "------------------------"
-        read -p $'\033[1;91m请输入你的选择: \033[0m' lucky_choice
-        case "$lucky_choice" in
-            1)
-                lucky_check_tools && lucky_install_auto
-                break_end
-                ;;
-            2)
-                lucky_manual https curl
-                break_end
-                ;;
-            3)
-                lucky_manual https wget
-                break_end
-                ;;
-            4)
-                lucky_manual http curl
-                break_end
-                ;;
-            5)
-                lucky_manual http wget
-                break_end
-                ;;
-            0)
-                break
-                ;;
-            *)
-                echo -e "${red}无效选择，请重新输入${re}"
-                sleep 1
-                ;;
-        esac
-    done
+    clear
+    echo -e "${skyblue}▶ Lucky 管理${re}"
+    echo "------------------------"
+    echo "Lucky: 反向代理 / 端口转发 / 内网穿透 / 动态域名 / 自动证书"
+    echo "------------------------"
+    echo "本功能由 lucky_install.sh 提供，进入后可选："
+    echo -e "${green}  1) 下载安装 Lucky${re}"
+    echo -e "${green}  2) 查看运行状态${re}"
+    echo -e "${green}  3) 查看开机自启状态${re}"
+    echo -e "${green}  4) 卸载 Lucky${re}"
+    echo "------------------------"
+
+    if ! lucky_prepare_installer; then
+        echo -e "${red}未找到 lucky_install.sh，且自动下载失败${re}"
+        echo "请手动下载后放到 /usr/local/bin/${LUCKY_INSTALLER_NAME}："
+        echo "  curl -fsSL -o /usr/local/bin/${LUCKY_INSTALLER_NAME} ${LUCKY_INSTALLER_RAW}"
+        echo "  chmod +x /usr/local/bin/${LUCKY_INSTALLER_NAME}"
+        return 1
+    fi
+
+    echo -e "${yellow}使用脚本: ${LUCKY_INSTALLER}${re}"
+    echo "------------------------"
+    bash "$LUCKY_INSTALLER"
+    local rc=$?
+
+    echo
+    if [[ $rc -eq 0 ]]; then
+        echo -e "${green}lucky_install.sh 执行结束${re}"
+    else
+        echo -e "${yellow}lucky_install.sh 返回码: ${rc}${re}"
+    fi
+    return $rc
 }
 
 
