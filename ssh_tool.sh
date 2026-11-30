@@ -203,7 +203,6 @@ main_menu() {
 # ============================================================
 FRP_MANAGER="/usr/local/bin/frp-manager.sh"
 FRP_RAW_URL="https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh"
-FRP_PROMPT_FLAG="/etc/ssh_tool_frp_prompted"
 
 frp_root() {
     [ -f /etc/frp-manager.conf ] || return 1
@@ -314,32 +313,6 @@ frp_uninstall_component() {
             ;;
         *)
             echo -e "${yellow}已取消${re}"
-            ;;
-    esac
-}
-
-frp_first_run_prompt() {
-    [ -t 0 ] || return 0
-    [ -f "$FRP_PROMPT_FLAG" ] && return 0
-    if frp_installed; then
-        touch "$FRP_PROMPT_FLAG" 2>/dev/null
-        return 0
-    fi
-    clear
-    echo -e "${skyblue}frp 内网穿透（可选组件）${re}"
-    echo "------------------------"
-    echo "frp 可将内网服务（TCP/UDP/HTTP/HTTPS）通过本机 VPS 暴露到公网。"
-    echo "该组件独立安装，不安装也不影响工具包其他功能，安装后可在主菜单 17 项单独管理或卸载。"
-    echo "------------------------"
-    read -p "是否一并安装 frp？(y/N): " frp_first
-    touch "$FRP_PROMPT_FLAG" 2>/dev/null
-    case "$frp_first" in
-        [Yy]*)
-            frp_install_component
-            ;;
-        *)
-            echo -e "${yellow}已跳过，可随时在主菜单选择 17 项安装${re}"
-            sleep 1
             ;;
     esac
 }
@@ -823,8 +796,6 @@ sum_run_times() {
   TOTAL=$(echo "$COUNT" | sed -n 's/.*"total_count": \([0-9]\+\).*/\1/p')
 }
 sum_run_times
-
-frp_first_run_prompt
 
 while true; do
 clear
