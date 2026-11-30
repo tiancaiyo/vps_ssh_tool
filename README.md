@@ -18,6 +18,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/
 
 # 上游原版（不含 frp 集成）
 bash <(curl -fsSL ssh_tool.eooce.com)
+
+# 一键安装 frp（frp.sh，独立安装/管理 frps）
+bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh)
+
+# 一键安装 lucky_install.sh（Lucky 安装 / 状态 / 自启 / 卸载）
+bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh)
 ```
 
 * 若提示没有curl或wget，先安装即可
