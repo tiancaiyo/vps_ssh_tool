@@ -24,5 +24,13 @@ bash <(curl -fsSL https://github.com/tiancaiyo/vps_ssh_tool/blob/main/ssh_tool.s
 * CentOS/Rocky/Almalinux/Oracle-linux/Amazon-linux：yum install -y curl wget
 
 
+### frp 内网穿透（可选组件）
+本仓库已集成 frp 一键安装/管理脚本（`frp.sh`），与原有工具互不影响，可单独安装、单独卸载。
+
+* 首次运行脚本时会询问「是否一并安装 frp」（仅询问一次，默认不安装）；
+* 主菜单新增 `17. frp内网穿透 ▶`，可随时安装/重装、打开 frp 操作面板、查看状态、卸载；
+* 安装走交互式向导（端口、账户、token、传输层、TLS 等，直接回车用默认值），完成后生成 `frp` 管理命令；
+* 卸载仅影响 frp 自身：停止并删除 frps 服务、安装目录、配置文件与 `frp` 快捷命令，工具包其他功能不受影响。
+
 ### 鸣谢
 kejilion

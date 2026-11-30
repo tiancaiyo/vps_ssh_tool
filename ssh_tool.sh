@@ -16,7 +16,7 @@ skyblue='\e[1;96m'
 create_shortcut() {
     wrapper_content='#!/bin/bash
 # 在线获取最新脚本并执行
-SCRIPT_URL="https://raw.githubusercontent.com/eooce/ssh_tool/main/ssh_tool.sh"
+SCRIPT_URL="https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/ssh_tool.sh"
 TEMP_SCRIPT="/tmp/ssh_tool_latest.sh"
 
 # 下载最新脚本（屏蔽输出）
@@ -197,6 +197,208 @@ main_menu() {
     k
     exit
 }
+
+# ============================================================
+# frp 内网穿透（独立可选组件，不影响工具包其他功能）
+# ============================================================
+FRP_MANAGER="/usr/local/bin/frp-manager.sh"
+FRP_RAW_URL="https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh"
+FRP_PROMPT_FLAG="/etc/ssh_tool_frp_prompted"
+
+frp_root() {
+    [ -f /etc/frp-manager.conf ] || return 1
+    sed -n 's/^ROOT_DIR="\(.*\)"$/\1/p' /etc/frp-manager.conf 2>/dev/null | head -n1
+}
+
+frp_installed() {
+    local root
+    root=$(frp_root 2>/dev/null)
+    if [ -n "$root" ] && [ -x "$root/bin/frps" ]; then
+        return 0
+    fi
+    if [ -x /opt/frps/bin/frps ]; then
+        return 0
+    fi
+    return 1
+}
+
+frp_script_path() {
+    if [ -f "$FRP_MANAGER" ]; then
+        echo "$FRP_MANAGER"
+        return 0
+    fi
+    if [ -f /root/frp.sh ]; then
+        echo /root/frp.sh
+        return 0
+    fi
+    return 1
+}
+
+frp_fetch_script() {
+    local script
+    script=$(frp_script_path 2>/dev/null)
+    if [ -n "$script" ]; then
+        return 0
+    fi
+    echo -e "${yellow}正在获取 frp 管理脚本...${re}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$FRP_RAW_URL" -o "$FRP_MANAGER" >/dev/null 2>&1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$FRP_MANAGER" "$FRP_RAW_URL" >/dev/null 2>&1
+    else
+        echo -e "${red}未找到 curl/wget，无法下载 frp 脚本${re}"
+        return 1
+    fi
+    if [ ! -s "$FRP_MANAGER" ]; then
+        rm -f "$FRP_MANAGER"
+        echo -e "${red}frp 脚本获取失败，请检查网络后重试${re}"
+        return 1
+    fi
+    chmod +x "$FRP_MANAGER"
+    return 0
+}
+
+frp_call() {
+    local script
+    frp_fetch_script || return 1
+    script=$(frp_script_path)
+    if [ -z "$script" ]; then
+        echo -e "${red}未找到 frp 管理脚本，请重试或在菜单中重新安装${re}"
+        return 1
+    fi
+    bash "$script" "$@"
+}
+
+frp_install_component() {
+    clear
+    echo -e "${skyblue}▶ frp 内网穿透安装${re}"
+    echo "------------------------"
+    echo "将调用 frp 管理脚本完成安装与配置，各步骤直接回车即采用推荐默认值"
+    echo -e "安装后可通过命令 ${yellow}frp${re} 或主菜单 17 项进行管理"
+    echo "------------------------"
+    read -p "确认开始安装 frp 吗？(y/N): " frp_confirm
+    case "$frp_confirm" in
+        [Yy]*)
+            frp_call interactive
+            echo ""
+            if frp_installed; then
+                echo -e "${green}frp 安装完成，管理命令: frp${re}"
+            else
+                echo -e "${red}frp 安装未完成，可在本菜单重试或查看上方输出${re}"
+            fi
+            ;;
+        *)
+            echo -e "${yellow}已取消${re}"
+            ;;
+    esac
+}
+
+frp_uninstall_component() {
+    if ! frp_installed; then
+        echo -e "${yellow}frp 未安装，无需卸载${re}"
+        return 0
+    fi
+    echo "------------------------"
+    echo -e "${red}将停止 frps 服务、删除安装目录、配置文件与 frp 快捷命令${re}"
+    echo "------------------------"
+    read -p "确认卸载 frp 吗？(y/N): " frp_del
+    case "$frp_del" in
+        [Yy]*)
+            frp_call uninstall
+            rm -f /usr/local/bin/frp
+            if frp_installed; then
+                echo -e "${red}卸载未完成，请检查上方输出${re}"
+            else
+                echo -e "${green}frp 已卸载（管理脚本保留，可随时重新安装）${re}"
+            fi
+            ;;
+        *)
+            echo -e "${yellow}已取消${re}"
+            ;;
+    esac
+}
+
+frp_first_run_prompt() {
+    [ -t 0 ] || return 0
+    [ -f "$FRP_PROMPT_FLAG" ] && return 0
+    if frp_installed; then
+        touch "$FRP_PROMPT_FLAG" 2>/dev/null
+        return 0
+    fi
+    clear
+    echo -e "${skyblue}frp 内网穿透（可选组件）${re}"
+    echo "------------------------"
+    echo "frp 可将内网服务（TCP/UDP/HTTP/HTTPS）通过本机 VPS 暴露到公网。"
+    echo "该组件独立安装，不安装也不影响工具包其他功能，安装后可在主菜单 17 项单独管理或卸载。"
+    echo "------------------------"
+    read -p "是否一并安装 frp？(y/N): " frp_first
+    touch "$FRP_PROMPT_FLAG" 2>/dev/null
+    case "$frp_first" in
+        [Yy]*)
+            frp_install_component
+            ;;
+        *)
+            echo -e "${yellow}已跳过，可随时在主菜单选择 17 项安装${re}"
+            sleep 1
+            ;;
+    esac
+}
+
+frp_menu() {
+    while true; do
+        clear
+        echo -e "${skyblue}▶ frp 内网穿透${re}"
+        echo "------------------------"
+        if frp_installed; then
+            echo -e "安装状态: ${green}已安装${re}    管理命令: ${yellow}frp${re}"
+        else
+            echo -e "安装状态: ${yellow}未安装${re}"
+        fi
+        echo "------------------------"
+        echo " 1. 安装 / 重新安装 frp（交互式配置）"
+        echo " 2. 打开 frp 操作面板（状态/启动停止/在线更新）"
+        echo " 3. 查看 frp 运行状态"
+        echo -e "${red} 4. 卸载 frp${re}"
+        echo "------------------------"
+        echo -e "${skyblue} 0. 返回主菜单${re}"
+        echo "------------------------"
+        read -p $'\033[1;91m请输入你的选择: \033[0m' frp_choice
+        case "$frp_choice" in
+            1)
+                frp_install_component
+                break_end
+                ;;
+            2)
+                if frp_installed; then
+                    frp_call menu
+                else
+                    echo -e "${red}尚未安装 frp，请先选择 1 安装${re}"
+                fi
+                break_end
+                ;;
+            3)
+                if frp_installed; then
+                    frp_call status
+                else
+                    echo -e "${red}尚未安装 frp，请先选择 1 安装${re}"
+                fi
+                break_end
+                ;;
+            4)
+                frp_uninstall_component
+                break_end
+                ;;
+            0)
+                break
+                ;;
+            *)
+                echo -e "${red}无效选择，请重新输入${re}"
+                sleep 1
+                ;;
+        esac
+    done
+}
+
 
 check_port() {
     # 定义要检测的端口
@@ -520,6 +722,8 @@ sum_run_times() {
 }
 sum_run_times
 
+frp_first_run_prompt
+
 while true; do
 clear
 echo -e "    ${skyblue}当日运行：${yellow}${TODAY}次   ${skyblue}累计运行：${yellow}${TOTAL}次${re}"
@@ -547,6 +751,7 @@ echo -e "${green}10. 系统工具 ▶                14. 甲骨文云合集 ▶$
 echo -e "${green}11. 我的工作区 ▶              15. 常用环境管理 ▶${re}"
 echo -e "${purple}12. 节点搭建合集 ▶            16. 开设NAT小鸡 ▶${re}"
 echo "-------------------------------------------------------------------"
+echo -e "${purple}17. frp内网穿透 ▶${re}"
 echo -e "${green}00. 脚本更新${red}                  88. 退出脚本${re}"
 echo -e "${yellow}-------------------------------------------------------------------${re}"
 read -p $'\033[1;91m请输入你的选择: \033[0m' choice
@@ -6954,6 +7159,10 @@ EOF
         esac
     done
     ;; 
+
+  17)
+    frp_menu
+    ;;
 
   00)
     cd ~
