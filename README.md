@@ -13,8 +13,11 @@
 ***
 ### 一键脚本
 ```bash
+# 本仓库版本（含 frp 内网穿透集成，推荐）
+bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/ssh_tool.sh)
+
+# 上游原版（不含 frp 集成）
 bash <(curl -fsSL ssh_tool.eooce.com)
-bash <(curl -fsSL https://github.com/tiancaiyo/vps_ssh_tool/blob/main/ssh_tool.sh)
 ```
 
 * 若提示没有curl或wget，先安装即可
