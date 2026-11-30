@@ -14,6 +14,7 @@
 ### 一键脚本
 ```bash
 bash <(curl -fsSL ssh_tool.eooce.com)
+bash <(curl -fsSL https://github.com/tiancaiyo/vps_ssh_tool/blob/main/ssh_tool.sh)
 ```
 
 * 若提示没有curl或wget，先安装即可
