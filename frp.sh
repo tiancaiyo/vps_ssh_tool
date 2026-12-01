@@ -41,7 +41,7 @@ DEFAULT_ROOT_DIR="/opt/frps"
 DEFAULT_VERSION="latest"
 DEFAULT_BIND_PORT=7000
 DEFAULT_WEB_PORT=7500
-DEFAULT_WEB_ADDR="0.0.0.0"
+DEFAULT_WEB_ADDR="127.0.0.1"   # Dashboard 默认仅本机访问；公网访问请走反向代理或手动改 0.0.0.0
 DEFAULT_ADMIN_USER="admin"
 DEFAULT_RUN_USER="frp"
 DEFAULT_LOG_MAX_DAYS=7
@@ -92,6 +92,8 @@ VHOST_HTTP_PORT=""
 VHOST_HTTPS_PORT=""
 KCP_PORT=""
 QUIC_PORT=""
+# 泛域名解析后缀（subdomainHost，空 = 不启用；frpc 配 subdomain 时生效）
+SUBDOMAIN_HOST=""
 ADMIN_USER=""
 ADMIN_PASSWORD=""
 AUTH_TOKEN=""
@@ -178,6 +180,16 @@ install / uninstall 选项:
   -q, --quiet                安静模式
   -h, --help                 显示本帮助
 
+安装说明:
+  - 交互安装会逐项说明每个参数的作用（安装根目录、端口、账户、token、传输层参数、
+    subdomainHost 泛域名后缀等），直接回车即采用方括号中的默认值；
+  - 若系统已安装 ufw，安装 / 修改配置后会自动执行 ufw allow <bindPort>/tcp，
+    放行端口始终与当前 bindPort 一致（修改过默认端口后会自动同步）；
+  - 未安装 ufw 时跳过该步骤，请用云安全组或 firewalld 放行相同端口；
+  - 状态展示会检查该 ufw 规则是否已放行，避免"服务正常但 frpc 连不上"；
+  - Dashboard 默认只监听 127.0.0.1（仅本机访问）；如需公网访问，可通过反向代理端口映射，
+    或手动把 webServer.addr 改为 0.0.0.0 并用安全组限制来源 IP。
+
 示例:
   sudo bash $SCRIPT_NAME install -p 7000 -u admin -P 'Str0ng!Pass#2024'
   sudo bash $SCRIPT_NAME              # 打开操作面板
@@ -207,6 +219,28 @@ check_optional_port() { # 可选端口：空值表示不启用
   CHECK_ERR=""
   if [[ -z "$1" ]]; then return 0; fi
   check_port "$1"
+}
+
+check_subdomain_host() { # 泛域名后缀（subdomainHost）：空值表示不启用
+  local host="$1" label
+  CHECK_ERR=""
+  if [[ -z "$host" ]]; then return 0; fi
+  if (( ${#host} > 253 )); then CHECK_ERR="域名过长（最多 253 个字符）"; return 1; fi
+  case "$host" in
+    *..*|.*|*.|*-) CHECK_ERR="域名格式不合法（不能有连续的点，不能以点或连字符开头/结尾）"; return 1 ;;
+  esac
+  # 逐段校验：每段仅允许字母/数字/连字符，且首尾不能是连字符
+  local old_ifs="$IFS"
+  IFS='.'
+  for label in $host; do
+    if [[ ! "$label" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; then
+      IFS="$old_ifs"
+      CHECK_ERR="域名分段不合法（仅允许字母/数字/连字符，不能以连字符开头或结尾）"
+      return 1
+    fi
+  done
+  IFS="$old_ifs"
+  return 0
 }
 
 check_username() {
@@ -279,8 +313,28 @@ check_version() {
 
 check_addr() {
   CHECK_ERR=""
-  if [[ -z "$1" ]]; then CHECK_ERR="地址不能为空"; return 1; fi
-  return 0
+  local a="${1:-}"
+  if [[ -z "$a" ]]; then CHECK_ERR="地址不能为空"; return 1; fi
+  # IPv4：0.0.0.0 / 127.0.0.1 / 内网/公网 IP
+  if [[ "$a" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    local old_ifs="$IFS" part
+    IFS='.'
+    for part in $a; do
+      if (( 10#$part > 255 )); then
+        IFS="$old_ifs"
+        CHECK_ERR="IPv4 地址段超出 0-255：$a"
+        return 1
+      fi
+    done
+    IFS="$old_ifs"
+    return 0
+  fi
+  # IPv6（含 :: 压缩写法）
+  if [[ "$a" == *:* && "$a" =~ ^[0-9A-Fa-f:]+$ ]]; then return 0; fi
+  # 主机名（需带点，frp 绑定时解析）
+  if [[ "$a" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; then return 0; fi
+  CHECK_ERR="地址格式不合法（应为 IPv4 / IPv6 / 主机名）"
+  return 1
 }
 
 check_runuser() {
@@ -330,6 +384,10 @@ validate_values() {
   _require check_optional_port "$VHOST_HTTPS_PORT" "vhost-https-port"
   _require check_optional_port "$KCP_PORT" "kcp-port"
   _require check_optional_port "$QUIC_PORT" "quic-port"
+  _require check_subdomain_host "$SUBDOMAIN_HOST" "subdomain-host"
+  if [[ -n "$SUBDOMAIN_HOST" && -z "$VHOST_HTTP_PORT" && -z "$VHOST_HTTPS_PORT" ]]; then
+    warn "已设置 subdomainHost=${SUBDOMAIN_HOST}，但未启用 vhostHTTPPort / vhostHTTPSPort；subdomain 方式需要虚拟主机端口才能被访问"
+  fi
   if [[ -n "$VHOST_HTTP_PORT" && "$VHOST_HTTP_PORT" == "$VHOST_HTTPS_PORT" ]]; then
     die "vhost-http-port 与 vhost-https-port 不能相同（均为 $VHOST_HTTP_PORT）"
   fi
@@ -529,6 +587,70 @@ set_if_nonempty() { # $1=value $2=variable name
 }
 
 # ---------------------------------------------------------------------------
+# 防火墙（ufw）
+#   frps 监听 bindPort 供 frpc 连接；若服务器启用 ufw，必须放行该端口：
+#   - 安装 / 修改配置后自动执行 ufw allow <bindPort>/tcp；
+#   - 放行端口始终取自实际生效的 BIND_PORT，改过默认端口后自动同步；
+#   - 状态展示会检查规则是否存在，避免"服务正常但 frpc 连不上"。
+# ---------------------------------------------------------------------------
+ufw_present() { command -v ufw >/dev/null 2>&1; }
+
+ufw_is_active() { # ufw 已安装且处于 active 时返回 0
+  ufw_present || return 1
+  ufw status 2>/dev/null | head -n1 | grep -qi '^Status:[[:space:]]*active'
+}
+
+ufw_rule_state() { # $1=端口 $2=协议(tcp/udp)；输出 allowed|denied|missing|inactive|unavailable
+  local port="${1:-}" proto="${2:-tcp}" out="" verdict=""
+  if ! ufw_present; then printf 'unavailable'; return 0; fi
+  if [[ -z "$port" ]]; then printf 'missing'; return 0; fi
+  out="$(ufw status 2>/dev/null || true)"
+  if [[ -z "$out" || "$out" == *ERROR* ]]; then printf 'unavailable'; return 0; fi
+  if ! printf '%s\n' "$out" | grep -qi '^Status:[[:space:]]*active'; then
+    printf 'inactive'; return 0
+  fi
+  # 规则行示例: 7000/tcp   ALLOW   Anywhere / 7000/tcp (v6)  ALLOW  Anywhere (v6)
+  verdict="$(printf '%s\n' "$out" | awk -v p="$port" -v pr="$proto" '
+    $1 == p "/" pr || $1 == p {
+      if ($0 ~ /ALLOW/) { allow = 1 } else if ($0 ~ /DENY|REJECT/) { deny = 1 }
+    }
+    END { if (allow) print "allowed"; else if (deny) print "denied" }')"
+  if [[ -n "$verdict" ]]; then printf '%s' "$verdict"; else printf 'missing'; fi
+}
+
+ufw_allow_port() { # $1=端口 $2=协议；自动放行 frps 监听端口
+  local port="${1:-}" proto="${2:-tcp}" state="" active=false
+  if [[ -z "$port" ]]; then warn "未取到 bindPort，跳过 ufw 放行"; return 1; fi
+  if ! ufw_present; then
+    log "未检测到 ufw，跳过防火墙放行（请用云安全组或 firewalld 放行 ${port}/${proto}）"
+    return 0
+  fi
+  if ufw_is_active; then active=true; fi
+  state="$(ufw_rule_state "$port" "$proto")"
+  if [[ "$state" == "allowed" ]]; then
+    ok "ufw 已放行 ${port}/${proto}（与 bindPort 一致），无需重复添加"
+    if [[ "$active" != "true" ]]; then warn "提示：ufw 当前未启用，规则将在启用 ufw 后生效"; fi
+    return 0
+  fi
+  if ufw allow "${port}/${proto}" >/dev/null 2>&1; then
+    ok "已自动放行防火墙端口: ufw allow ${port}/${proto}"
+    if [[ "$active" != "true" ]]; then warn "提示：ufw 规则已添加，但 ufw 当前未启用，启用后才会生效"; fi
+    return 0
+  fi
+  warn "自动放行失败，请手动执行: ufw allow ${port}/${proto}"
+  return 1
+}
+
+sync_firewall_bindport() { # $1=变更前的 bindPort（可空）；放行当前端口并提示旧端口
+  local old="${1:-}"
+  ufw_allow_port "$BIND_PORT" tcp || true
+  if [[ -n "$old" && "$old" != "$BIND_PORT" ]]; then
+    warn "bindPort 已变更: ${old} → ${BIND_PORT}；旧端口 ${old}/tcp 的 ufw 规则如需清理请手动删除"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # 用户 / 目录 / 配置
 # ---------------------------------------------------------------------------
 ensure_run_user() {
@@ -583,6 +705,7 @@ prepare_secrets() {
     if [[ -z "$VHOST_HTTPS_PORT" ]]; then VHOST_HTTPS_PORT="$(extract_toml_raw "$CONF_FILE" vhostHTTPSPort)"; fi
     if [[ -z "$KCP_PORT" ]];  then KCP_PORT="$(extract_toml_raw "$CONF_FILE" kcpBindPort)"; fi
     if [[ -z "$QUIC_PORT" ]]; then QUIC_PORT="$(extract_toml_raw "$CONF_FILE" quicBindPort)"; fi
+    if [[ -z "$SUBDOMAIN_HOST" ]]; then SUBDOMAIN_HOST="$(extract_toml_raw "$CONF_FILE" subdomainHost)"; fi
     # TLS 开关未显式指定时沿用原配置
     if [[ "$TLS_FORCE_GIVEN" != "true" ]]; then
       if [[ "$(extract_toml_raw "$CONF_FILE" transport.tls.force)" == "true" ]]; then
@@ -609,8 +732,9 @@ write_config() {
   if [[ -n "$VHOST_HTTPS_PORT" ]]; then opts+="vhostHTTPSPort = ${VHOST_HTTPS_PORT}"$'\n'; fi
   if [[ -n "$KCP_PORT" ]];        then opts+="kcpBindPort = ${KCP_PORT}"$'\n'; fi
   if [[ -n "$QUIC_PORT" ]];       then opts+="quicBindPort = ${QUIC_PORT}"$'\n'; fi
+  if [[ -n "$SUBDOMAIN_HOST" ]];  then opts+="subdomainHost = \"${SUBDOMAIN_HOST}\""$'\n'; fi
   if [[ -n "$opts" ]]; then
-    opts=$'\n# 可选接入端口（vhost / KCP / QUIC）\n'"${opts%$'\n'}"
+    opts=$'\n# 可选接入端口与泛域名（vhost / KCP / QUIC / subdomainHost）\n'"${opts%$'\n'}"
   fi
 
   mkdir -p "$CONF_DIR"
@@ -631,6 +755,8 @@ bindAddr = "0.0.0.0"
 bindPort = ${BIND_PORT}
 
 # 管理后台 Dashboard
+# addr 默认 127.0.0.1 → 仅允许本机访问（推荐，配合 SSH 隧道或反向代理使用）；
+#   如需公网访问，可通过反向代理端口映射实现，或手动改为 0.0.0.0（须用安全组限制来源 IP）。
 webServer.addr = "${WEB_ADDR}"
 webServer.port = ${WEB_PORT}
 webServer.user = "${ADMIN_USER}"
@@ -1207,10 +1333,28 @@ show_status() {
   printf '  %-16s: %s\n' "安装目录" "$ROOT_DIR"
   printf '  %-16s: %s\n' "服务状态" "$(service_state_text)"
   printf '  %-16s: %s\n' "开机自启" "$(autostart_state_text)"
+  local sub_host
+  sub_host="$(extract_toml_raw "$CONF_FILE" subdomainHost || true)"
   printf '  %-16s: %s\n' "frpc 端口" "$BIND_PORT"
-  printf '  %-16s: http://%s:%s\n' "管理后台" "$WEB_ADDR" "$WEB_PORT"
+  printf '  %-16s: %s\n' "泛域名后缀" "${sub_host:-未启用}"
+  case "$WEB_ADDR" in
+    127.0.0.1|localhost|::1) printf '  %-16s: http://%s:%s（仅本机）\n' "管理后台" "$WEB_ADDR" "$WEB_PORT" ;;
+    *)                       printf '  %-16s: http://%s:%s\n' "管理后台" "$WEB_ADDR" "$WEB_PORT" ;;
+  esac
   printf '  %-16s: %s\n' "管理账户" "$ADMIN_USER"
   printf '  %-16s: %s\n' "运行用户" "$RUN_USER"
+
+  # 防火墙放行检查：端口取自 bindPort，与安装时的自动放行保持一致
+  local fw_state fw_text
+  fw_state="$(ufw_rule_state "$BIND_PORT" tcp)"
+  case "$fw_state" in
+    allowed)  fw_text="已放行（ufw allow ${BIND_PORT}/tcp）" ;;
+    denied)   fw_text="已被拒绝（存在 deny/reject 规则，需调整）" ;;
+    missing)  fw_text="未放行（建议 ufw allow ${BIND_PORT}/tcp）" ;;
+    inactive) fw_text="ufw 未启用（规则启用后生效）" ;;
+    *)        fw_text="无法读取 ufw 状态（未安装或需 root），请用云安全组放行 ${BIND_PORT}/tcp" ;;
+  esac
+  printf '  %-16s: %s\n' "ufw 端口放行" "$fw_text"
   if [[ "$(extract_toml_raw "$CONF_FILE" transport.tls.force)" == "true" ]]; then
     printf '  %-16s: %s\n' "强制 TLS" "已开启（仅接受 TLS 连接）"
   else
@@ -1232,8 +1376,24 @@ print_result() {
   if [[ -n "$VHOST_HTTPS_PORT" ]]; then port_extra+="【HTTPS 虚拟主机】vhostHTTPSPort: $VHOST_HTTPS_PORT"$'\n'; fi
   if [[ -n "$KCP_PORT" ]];  then port_extra+="【KCP 接入】kcpBindPort: $KCP_PORT (UDP)"$'\n'; fw_extra+=" $KCP_PORT/udp"; fi
   if [[ -n "$QUIC_PORT" ]]; then port_extra+="【QUIC 接入】quicBindPort: $QUIC_PORT (UDP)"$'\n'; fw_extra+=" $QUIC_PORT/udp"; fi
+  if [[ -n "$SUBDOMAIN_HOST" ]]; then port_extra+="【泛域名后缀】subdomainHost: $SUBDOMAIN_HOST"$'\n'; fi
   local fw_line=""
   if [[ -n "$fw_extra" ]]; then fw_line="（另需放行:$fw_extra）"; fi
+
+  # Dashboard 访问地址：addr 为回环时提示仅本机可达，全地址时展示公网 IP
+  local dash_url="" dash_hint=""
+  case "$WEB_ADDR" in
+    127.0.0.1|localhost|::1)
+      dash_url="http://${WEB_ADDR}:${WEB_PORT}"
+      dash_hint="（默认仅本机可访问：可用 SSH 隧道 ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} root@服务器，或经反向代理端口访问）"
+      ;;
+    0.0.0.0|"")
+      dash_url="http://${pub_ip}:${WEB_PORT}"
+      ;;
+    *)
+      dash_url="http://${WEB_ADDR}:${WEB_PORT}"
+      ;;
+  esac
 
   echo
   printf '%s============================================================%s\n' "$C_BLD" "$C_RST"
@@ -1248,7 +1408,7 @@ print_result() {
 运行用户   : $RUN_USER
 
 【服务端口】frpc 连接端口: $BIND_PORT
-${port_extra}【管理后台】http://${pub_ip}:${WEB_PORT}
+${port_extra}【管理后台】${dash_url}${dash_hint}
    登录账户 : $ADMIN_USER
    登录密码 : $ADMIN_PASSWORD
 【连接 token】frpc 端 auth.token 必须一致:
@@ -1283,10 +1443,21 @@ EOF
 【安全提示】
    1. 请立即妥善保存上面的密码与 token，重复安装时如需保留请使用相同参数。
    2. 云厂商安全组 / 防火墙需放行端口: $BIND_PORT/tcp${fw_line}
-      （Dashboard 端口 $WEB_PORT 建议仅对可信 IP 开放，不要对公网全开）。
-   3. 建议用 HTTPS 反向代理保护 Dashboard，或使用 --web-addr 127.0.0.1 并走 SSH 隧道访问。
+       （Dashboard 端口 $WEB_PORT 建议仅对可信 IP 开放，不要对公网全开）。
+   3. Dashboard 默认仅监听 127.0.0.1（仅本机）。如需公网访问，请通过反向代理端口映射，
+     或手动把 webServer.addr 改为 0.0.0.0 并用安全组限制来源 IP。
    4. 生产环境建议设置 --checksum 校验安装包，并定期升级 frp 版本。
 EOF
+
+  if ufw_present; then
+    case "$(ufw_rule_state "$BIND_PORT" tcp)" in
+      allowed)  printf '   ufw 放行状态: 已放行 %s/tcp（与 bindPort 一致）\n' "$BIND_PORT" ;;
+      denied)   printf '   ufw 放行状态: 存在拒绝规则，请手动调整 %s/tcp\n' "$BIND_PORT" ;;
+      inactive) printf '   ufw 放行状态: ufw 当前未启用，规则将在启用后生效\n' ;;
+      unavailable) printf '   ufw 放行状态: 无法读取（需 root 权限）\n' ;;
+      *)        printf '   ufw 放行状态: 未放行，请执行 ufw allow %s/tcp\n' "$BIND_PORT" ;;
+    esac
+  fi
 
   if [[ "$TLS_FORCE" == "true" ]]; then
     cat <<EOF
@@ -1340,6 +1511,7 @@ load_current_config() {
     set_if_nonempty "$(extract_toml_raw "$CONF_FILE" vhostHTTPSPort)"        VHOST_HTTPS_PORT
     set_if_nonempty "$(extract_toml_raw "$CONF_FILE" kcpBindPort)"           KCP_PORT
     set_if_nonempty "$(extract_toml_raw "$CONF_FILE" quicBindPort)"          QUIC_PORT
+    set_if_nonempty "$(extract_toml_raw "$CONF_FILE" subdomainHost)"         SUBDOMAIN_HOST
     local mux_v; mux_v="$(extract_toml_raw "$CONF_FILE" transport.tcpMux)"
     case "$mux_v" in true|false) TCP_MUX="$mux_v" ;; esac
     set_if_nonempty "$(extract_toml_raw "$CONF_FILE" transport.maxPoolCount)"                MAX_POOL_COUNT
@@ -1383,9 +1555,14 @@ apply_install() {
   prepare_secrets
   validate_values
 
+  # 记录变更前的 bindPort，用于提示旧防火墙规则
+  local old_bind=""
+  if [[ -f "$CONF_FILE" ]]; then old_bind="$(extract_toml_raw "$CONF_FILE" bindPort)"; fi
+
   install_binary
   write_config
   fix_permissions
+  sync_firewall_bindport "$old_bind"
   start_service
   if [[ "$SERVICE_MANAGER" == "none" ]]; then
     warn "当前环境无 systemd/OpenRC，无法配置开机自启（nohup 模式）"
@@ -1400,8 +1577,15 @@ apply_install() {
 # ---------------------------------------------------------------------------
 # 交互采集
 # ---------------------------------------------------------------------------
-ask_field() { # $1=label $2=default $3=check_fn
-  local label="$1" def="$2" checkfn="${3:-}" val
+ask_note() { # 打印参数备注（说明该项的作用与含义）
+  local note="${1:-}"
+  [[ -n "$note" ]] || return 0
+  printf '    %s备注%s: %s\n' "$C_BLU" "$C_RST" "$note" >&2
+}
+
+ask_field() { # $1=label $2=default $3=check_fn $4=note
+  local label="$1" def="$2" checkfn="${3:-}" note="${4:-}" val
+  ask_note "$note"
   while true; do
     if [[ -n "$def" ]]; then
       printf '%s%s%s [默认: %s%s%s]: ' \
@@ -1428,8 +1612,9 @@ ask_field() { # $1=label $2=default $3=check_fn
   done
 }
 
-ask_optional_port() { # $1=label $2=当前值；回车=保持/不启用，输入 0 关闭
-  local label="$1" cur="$2" val
+ask_optional_port() { # $1=label $2=当前值 $3=note；回车=保持/不启用，输入 0 关闭
+  local label="$1" cur="$2" note="${3:-}" val
+  ask_note "$note"
   while true; do
     if [[ -n "$cur" ]]; then
       printf '%s%s%s [当前: %s%s%s，回车保持 / 输入 0 关闭]: ' \
@@ -1445,8 +1630,28 @@ ask_optional_port() { # $1=label $2=当前值；回车=保持/不启用，输入
   done
 }
 
-ask_bool() { # $1=label $2=当前值(true/false)；回车保持默认
-  local label="$1" cur="${2:-false}" def ans
+ask_optional_text() { # $1=label $2=当前值 $3=check_fn $4=note；回车=保持/留空，输入 - 清空
+  local label="$1" cur="${2:-}" checkfn="${3:-}" note="${4:-}" val
+  ask_note "$note"
+  while true; do
+    if [[ -n "$cur" ]]; then
+      printf '%s%s%s [当前: %s%s%s，回车保持 / 输入 - 清空]: ' \
+        "$C_BLD" "$label" "$C_RST" "$C_GRN" "$cur" "$C_RST" >&2
+    else
+      printf '%s%s%s [回车=留空，不启用]: ' "$C_BLD" "$label" "$C_RST" >&2
+    fi
+    IFS= read -r val || true
+    if [[ -z "$val" ]]; then FIELD_VALUE="$cur"; return 0; fi
+    if [[ "$val" == "-" ]]; then FIELD_VALUE=""; return 0; fi
+    if [[ -z "$checkfn" ]] || "$checkfn" "$val"; then FIELD_VALUE="$val"; return 0; fi
+    printf '%s✗ %s%s\n' "$C_RED" "$CHECK_ERR" "$C_RST" >&2
+    printf '请重新输入: ' >&2
+  done
+}
+
+ask_bool() { # $1=label $2=当前值(true/false) $3=note；回车保持默认
+  local label="$1" cur="${2:-false}" note="${3:-}" def ans
+  ask_note "$note"
   if [[ "$cur" == "true" ]]; then def="Y"; else def="N"; fi
   while true; do
     printf '%s%s%s [y/n，回车=%s]: ' "$C_BLD" "$label" "$C_RST" "$def" >&2
@@ -1460,9 +1665,10 @@ ask_bool() { # $1=label $2=当前值(true/false)；回车保持默认
   done
 }
 
-ask_token() { # $1=当前 token
+ask_token() { # $1=当前 token $2=note
   # 两种模式：1) 自动生成（默认） 2) 手动填写；已有 token 时额外提供 3) 保留当前值
-  local cur="${1:-}" val mode="" len n i default_mode="auto" mark_keep=""
+  local cur="${1:-}" note="${2:-}" val mode="" len n i default_mode="auto" mark_keep=""
+  ask_note "$note"
 
   if [[ -n "$cur" ]]; then
     default_mode="keep"   # 已存在 token 时默认保留，避免误换掉正在使用的 token
@@ -1669,21 +1875,50 @@ collect_config() {
   local def_pass
   def_pass="${ADMIN_PASSWORD:-$(gen_password)}"
 
-  ask_field "安装根目录" "$ROOT_DIR" check_path;                       ROOT_DIR="$FIELD_VALUE"
-  ask_field "frp 版本 (latest 或 vX.Y.Z)" "$FRP_VERSION" check_version; FRP_VERSION="$FIELD_VALUE"
-  ask_field "frpc 连接端口 (bindPort)" "$BIND_PORT" check_port;        BIND_PORT="$FIELD_VALUE"
-  ask_field "管理后台端口 (webServer.port)" "$WEB_PORT" check_webport; WEB_PORT="$FIELD_VALUE"
-  ask_field "管理后台监听地址" "$WEB_ADDR" check_addr;                 WEB_ADDR="$FIELD_VALUE"
-  ask_field "管理后台登录账户" "$ADMIN_USER" check_username;           ADMIN_USER="$FIELD_VALUE"
-  ask_field "管理后台登录密码（回车使用自动生成的强密码，最低 8 位）" "$def_pass" check_password; ADMIN_PASSWORD="$FIELD_VALUE"
-  ask_field "服务运行用户（root 表示用 root 运行）" "$RUN_USER" check_runuser;        RUN_USER="$FIELD_VALUE"
-  ask_optional_port "HTTP 虚拟主机端口 (vhostHTTPPort)" "$VHOST_HTTP_PORT";      VHOST_HTTP_PORT="$FIELD_VALUE"
-  ask_optional_port "HTTPS 虚拟主机端口 (vhostHTTPSPort)" "$VHOST_HTTPS_PORT";   VHOST_HTTPS_PORT="$FIELD_VALUE"
-  ask_optional_port "KCP 接入端口 (kcpBindPort)" "$KCP_PORT";                    KCP_PORT="$FIELD_VALUE"
-  ask_optional_port "QUIC 接入端口 (quicBindPort)" "$QUIC_PORT";                 QUIC_PORT="$FIELD_VALUE"
+  ask_field "安装根目录" "$ROOT_DIR" check_path \
+    "frps 的程序、配置与日志都放在该目录下（含 conf/ logs/ bin/），非必要不建议修改"
+  ROOT_DIR="$FIELD_VALUE"
+  ask_field "frp 版本 (latest 或 vX.Y.Z)" "$FRP_VERSION" check_version \
+    "要安装的 frp 版本，latest = 上游最新稳定版；填 vX.Y.Z 可固定版本，便于复现与回滚"
+  FRP_VERSION="$FIELD_VALUE"
+  ask_field "frpc 连接端口 (bindPort)" "$BIND_PORT" check_port \
+    "frps 的主服务端口，frpc 客户端通过它登录并建立隧道，必须对 frpc 可达；修改后自动同步 ufw 放行规则"
+  BIND_PORT="$FIELD_VALUE"
+  ask_field "管理后台端口 (webServer.port)" "$WEB_PORT" check_webport \
+    "Dashboard 与 API 的监听端口，建议只对可信 IP 开放；不能与 bindPort 相同，否则端口冲突"
+  WEB_PORT="$FIELD_VALUE"
+  ask_field "管理后台监听地址" "$WEB_ADDR" check_addr \
+    "Dashboard 绑定地址，默认 127.0.0.1 仅本机可访问（推荐，配合 SSH 隧道或反向代理）；如需公网访问可通过反向代理端口映射实现，或改为 0.0.0.0（须用安全组限制来源 IP）"
+  WEB_ADDR="$FIELD_VALUE"
+  ask_field "管理后台登录账户" "$ADMIN_USER" check_username \
+    "Dashboard 登录用户名，字母或下划线开头，3-32 位，仅允许字母/数字/下划线/连字符"
+  ADMIN_USER="$FIELD_VALUE"
+  ask_field "管理后台登录密码（回车使用自动生成的强密码，最低 8 位）" "$def_pass" check_password \
+    "Dashboard 登录密码，至少 8 位且包含大写/小写/数字/特殊字符中 3 类；直接回车由脚本随机生成"
+  ADMIN_PASSWORD="$FIELD_VALUE"
+  ask_field "服务运行用户（root 表示用 root 运行）" "$RUN_USER" check_runuser \
+    "frps 进程的运行身份，非 root 用户可缩小服务被攻破后的影响范围；填 root 表示以 root 运行"
+  RUN_USER="$FIELD_VALUE"
+  ask_optional_port "HTTP 虚拟主机端口 (vhostHTTPPort)" "$VHOST_HTTP_PORT" \
+    "HTTP 类型代理的入口端口，按请求 Host 路由到不同 frpc；不启用则留空；不能与 HTTPS 虚拟主机端口相同"
+  VHOST_HTTP_PORT="$FIELD_VALUE"
+  ask_optional_port "HTTPS 虚拟主机端口 (vhostHTTPSPort)" "$VHOST_HTTPS_PORT" \
+    "HTTPS 类型代理的入口端口，按 TLS SNI 路由；frps 不解密，证书在 frpc 后端；不启用则留空"
+  VHOST_HTTPS_PORT="$FIELD_VALUE"
+  ask_optional_port "KCP 接入端口 (kcpBindPort)" "$KCP_PORT" \
+    "KCP 协议接入端口（UDP），frpc 用 transport.protocol=kcp 时使用；不启用则留空"
+  KCP_PORT="$FIELD_VALUE"
+  ask_optional_port "QUIC 接入端口 (quicBindPort)" "$QUIC_PORT" \
+    "QUIC 协议接入端口（UDP，自带 TLS 1.3 加密），frpc 用 transport.protocol=quic 时使用；不启用则留空"
+  QUIC_PORT="$FIELD_VALUE"
+  ask_optional_text "泛域名后缀 (subdomainHost)" "$SUBDOMAIN_HOST" check_subdomain_host \
+    "泛域名解析后缀，仅在 frpc 使用 subdomain 时生效：例如填 example.com，frpc 配 subdomain=a 即可通过 a.example.com 访问；需要 vhostHTTPPort/vhostHTTPSPort 已启用，不使用泛域名请直接回车留空"
+  SUBDOMAIN_HOST="$FIELD_VALUE"
   ask_transport_params
-  ask_token "$AUTH_TOKEN"
-  ask_bool "是否强制 frpc 使用 TLS (transport.tls.force)" "$TLS_FORCE"
+  ask_token "$AUTH_TOKEN" \
+    "frpc 与服务端共用的连接密钥（auth.token），所有客户端一致；泄露等于 frps 可被随意接入，建议 32 位以上随机串"
+  ask_bool "是否强制 frpc 使用 TLS (transport.tls.force)" "$TLS_FORCE" \
+    "开启后 frps 仅接受 TLS 加密连接，明文或降级连接会被拒绝（要求 frpc 侧 transport.tls.enable = true）"
   TLS_FORCE="$FIELD_VALUE"
   TLS_FORCE_GIVEN=true
 }
@@ -1694,7 +1929,10 @@ show_summary() {
   printf '  %-18s: %s\n' "frp 版本"     "$FRP_VERSION"
   printf '  %-18s: %s\n' "frpc 连接端口" "$BIND_PORT"
   printf '  %-18s: %s\n' "管理后台端口" "$WEB_PORT"
-  printf '  %-18s: %s\n' "管理后台地址" "$WEB_ADDR"
+  case "$WEB_ADDR" in
+    127.0.0.1|localhost|::1) printf '  %-18s: %s（仅本机可访问）\n' "管理后台地址" "$WEB_ADDR" ;;
+    *)                       printf '  %-18s: %s\n' "管理后台地址" "$WEB_ADDR" ;;
+  esac
   printf '  %-18s: %s\n' "管理后台账户" "$ADMIN_USER"
   printf '  %-18s: %s\n' "管理后台密码" "$ADMIN_PASSWORD"
   printf '  %-18s: %s\n' "frpc token"   "$AUTH_TOKEN"
@@ -1703,6 +1941,8 @@ show_summary() {
   printf '  %-18s: %s\n' "vhostHTTPSPort" "${VHOST_HTTPS_PORT:-未启用}"
   printf '  %-18s: %s\n' "kcpBindPort"  "${KCP_PORT:-未启用}"
   printf '  %-18s: %s\n' "quicBindPort" "${QUIC_PORT:-未启用}"
+  printf '  %-18s: %s\n' "subdomainHost" "${SUBDOMAIN_HOST:-未启用}"
+  printf '  %-18s: %s\n' "防火墙放行" "ufw allow ${BIND_PORT}/tcp（检测到 ufw 时自动执行）"
   printf '  %-18s: %s\n' "tcpMux" "$TCP_MUX"
   printf '  %-18s: %s\n' "maxPoolCount" "$MAX_POOL_COUNT"
   printf '  %-18s: %s\n' "tcpMuxKeepaliveInterval" "$TCP_MUX_KEEPALIVE_INTERVAL"
@@ -1858,11 +2098,12 @@ print_details() { # $1=masked|plain；每次调用实时检测运行状态
     return 0
   fi
 
-  local vhost_http vhost_https kcp quic tls_force tls_text
+  local vhost_http vhost_https kcp quic subdomain_host tls_force tls_text
   vhost_http="$(extract_toml_raw "$CONF_FILE" vhostHTTPPort)"
   vhost_https="$(extract_toml_raw "$CONF_FILE" vhostHTTPSPort)"
   kcp="$(extract_toml_raw "$CONF_FILE" kcpBindPort)"
   quic="$(extract_toml_raw "$CONF_FILE" quicBindPort)"
+  subdomain_host="$(extract_toml_raw "$CONF_FILE" subdomainHost)"
   tls_force="$(extract_toml_raw "$CONF_FILE" transport.tls.force)"
   if [[ "$tls_force" == "true" ]]; then
     tls_text="已开启（仅接受 TLS 连接）"
@@ -1879,11 +2120,31 @@ print_details() { # $1=masked|plain；每次调用实时检测运行状态
   printf '%s【端口配置】%s\n' "$C_BLU" "$C_RST"
   printf '  %-26s: %-9s %s\n' "frpc 连接端口 (bindPort)" "${BIND_PORT:-未配置}" "frpc 客户端连接服务端"
   printf '  %-26s: %-9s %s\n' "管理后台端口 (webServer.port)" "${WEB_PORT:-未配置}" "Dashboard / 管理 API"
-  printf '  %-26s: %-9s %s\n' "管理后台地址 (webServer.addr)" "${WEB_ADDR:-未配置}" "Dashboard 绑定地址"
+  local web_addr_hint="Dashboard 绑定地址"
+  case "${WEB_ADDR:-}" in
+    127.0.0.1|localhost|::1) web_addr_hint="仅本机可访问（公网访问走反向代理或改 0.0.0.0）" ;;
+  esac
+  printf '  %-26s: %-9s %s\n' "管理后台地址 (webServer.addr)" "${WEB_ADDR:-未配置}" "$web_addr_hint"
   printf '  %-26s: %-9s %s\n' "HTTP 虚拟主机 (vhostHTTPPort)" "${vhost_http:-未配置}" "HTTP 类型代理入口"
   printf '  %-26s: %-9s %s\n' "HTTPS 虚拟主机 (vhostHTTPSPort)" "${vhost_https:-未配置}" "HTTPS 类型代理入口"
   printf '  %-26s: %-9s %s\n' "KCP 端口 (kcpBindPort)" "${kcp:-未配置}" "KCP 协议接入"
   printf '  %-26s: %-9s %s\n' "QUIC 端口 (quicBindPort)" "${quic:-未配置}" "QUIC 协议接入"
+  printf '  %-26s: %-9s %s\n' "泛域名后缀 (subdomainHost)" "${subdomain_host:-未启用}" "frpc 使用 subdomain 时的域名后缀"
+
+  # 防火墙：检查 bindPort 是否已放行（放行端口须与 bindPort 一致）
+  local fw_port fw_state fw_text
+  fw_port="${BIND_PORT:-$(extract_toml_raw "$CONF_FILE" bindPort)}"
+  fw_state="$(ufw_rule_state "$fw_port" tcp)"
+  case "$fw_state" in
+    allowed)     fw_text="${C_GRN}已放行${C_RST}（ufw allow ${fw_port}/tcp）" ;;
+    denied)      fw_text="${C_RED}已被拒绝${C_RST}（存在 deny/reject 规则，需调整）" ;;
+    missing)     fw_text="${C_YEL}未放行${C_RST}（建议 ufw allow ${fw_port}/tcp）" ;;
+    inactive)    fw_text="${C_YEL}ufw 未启用${C_RST}（规则需在启用 ufw 后生效）" ;;
+    *)           fw_text="${C_YEL}无法读取${C_RST}（未安装 ufw 或需 root），请用云安全组放行" ;;
+  esac
+  printf '%s【防火墙】%s\n' "$C_BLU" "$C_RST"
+  printf '  %-26s: %s\n' "frpc 端口放行 (ufw)" "$fw_text"
+  printf '  %-26s: %s\n' "说明" "放行端口必须与 bindPort 一致（当前 ${fw_port}/tcp），改端口后需同步调整"
 
   printf '%s【传输层参数】%s\n' "$C_BLU" "$C_RST"
   print_transport_items \
@@ -1964,19 +2225,45 @@ panel_config() {
     return 0
   fi
   printf '\n%s手动修改配置（回车保持当前值）%s\n' "$C_BLD" "$C_RST"
-  ask_field "frpc 连接端口 (bindPort)" "$BIND_PORT" check_port;        BIND_PORT="$FIELD_VALUE"
-  ask_field "管理后台端口 (webServer.port)" "$WEB_PORT" check_webport; WEB_PORT="$FIELD_VALUE"
-  ask_field "管理后台监听地址" "$WEB_ADDR" check_addr;                 WEB_ADDR="$FIELD_VALUE"
-  ask_field "管理后台登录账户" "$ADMIN_USER" check_username;           ADMIN_USER="$FIELD_VALUE"
-  ask_field "管理后台登录密码（最低 8 位）" "$ADMIN_PASSWORD" check_password; ADMIN_PASSWORD="$FIELD_VALUE"
-  ask_optional_port "HTTP 虚拟主机端口 (vhostHTTPPort)" "$VHOST_HTTP_PORT";    VHOST_HTTP_PORT="$FIELD_VALUE"
-  ask_optional_port "HTTPS 虚拟主机端口 (vhostHTTPSPort)" "$VHOST_HTTPS_PORT"; VHOST_HTTPS_PORT="$FIELD_VALUE"
-  ask_optional_port "KCP 接入端口 (kcpBindPort)" "$KCP_PORT";                  KCP_PORT="$FIELD_VALUE"
-  ask_optional_port "QUIC 接入端口 (quicBindPort)" "$QUIC_PORT";               QUIC_PORT="$FIELD_VALUE"
+  local old_bind="$BIND_PORT"
+  ask_field "frpc 连接端口 (bindPort)" "$BIND_PORT" check_port \
+    "frps 主服务端口，frpc 通过它登录建立隧道；修改后会自动同步 ufw 放行规则"
+  BIND_PORT="$FIELD_VALUE"
+  ask_field "管理后台端口 (webServer.port)" "$WEB_PORT" check_webport \
+    "Dashboard / API 监听端口，建议只对可信 IP 开放；不能与 bindPort 相同"
+  WEB_PORT="$FIELD_VALUE"
+  ask_field "管理后台监听地址" "$WEB_ADDR" check_addr \
+    "127.0.0.1 = 仅本机（默认，推荐）；0.0.0.0 = 所有网卡（公网可访问，须配合安全组/反代）"
+  WEB_ADDR="$FIELD_VALUE"
+  ask_field "管理后台登录账户" "$ADMIN_USER" check_username \
+    "Dashboard 登录用户名，字母或下划线开头，3-32 位"
+  ADMIN_USER="$FIELD_VALUE"
+  ask_field "管理后台登录密码（最低 8 位）" "$ADMIN_PASSWORD" check_password \
+    "Dashboard 登录密码，至少 8 位且含 3 类字符；修改后需重新登录面板"
+  ADMIN_PASSWORD="$FIELD_VALUE"
+  ask_optional_port "HTTP 虚拟主机端口 (vhostHTTPPort)" "$VHOST_HTTP_PORT" \
+    "HTTP 类型代理入口，按 Host 路由；留空 = 不启用"
+  VHOST_HTTP_PORT="$FIELD_VALUE"
+  ask_optional_port "HTTPS 虚拟主机端口 (vhostHTTPSPort)" "$VHOST_HTTPS_PORT" \
+    "HTTPS 类型代理入口，按 TLS SNI 路由，证书在后端；留空 = 不启用"
+  VHOST_HTTPS_PORT="$FIELD_VALUE"
+  ask_optional_port "KCP 接入端口 (kcpBindPort)" "$KCP_PORT" \
+    "KCP 协议接入端口（UDP）；留空 = 不启用"
+  KCP_PORT="$FIELD_VALUE"
+  ask_optional_port "QUIC 接入端口 (quicBindPort)" "$QUIC_PORT" \
+    "QUIC 协议接入端口（UDP，自带 TLS 1.3）；留空 = 不启用"
+  QUIC_PORT="$FIELD_VALUE"
+  ask_optional_text "泛域名后缀 (subdomainHost)" "$SUBDOMAIN_HOST" check_subdomain_host \
+    "frpc 使用 subdomain 时的域名后缀（如 example.com，subdomain=a → a.example.com）；留空 = 不启用，输入 - 清空"
+  SUBDOMAIN_HOST="$FIELD_VALUE"
   ask_transport_params_current
-  ask_field "日志保留天数" "$LOG_MAX_DAYS" check_logdays;              LOG_MAX_DAYS="$FIELD_VALUE"
-  ask_token "$AUTH_TOKEN"
-  ask_bool "是否强制 frpc 使用 TLS (transport.tls.force)" "$TLS_FORCE"
+  ask_field "日志保留天数" "$LOG_MAX_DAYS" check_logdays \
+    "frps 日志保留天数，超出后自动清理旧日志"
+  LOG_MAX_DAYS="$FIELD_VALUE"
+  ask_token "$AUTH_TOKEN" \
+    "frpc 共用的连接密钥；修改后所有 frpc 必须同步更新，否则无法接入"
+  ask_bool "是否强制 frpc 使用 TLS (transport.tls.force)" "$TLS_FORCE" \
+    "开启后仅接受 TLS 连接（frpc 需 transport.tls.enable = true）"
   TLS_FORCE="$FIELD_VALUE"
   TLS_FORCE_GIVEN=true
 
@@ -1995,6 +2282,7 @@ panel_config() {
   validate_values
   write_config
   fix_permissions
+  sync_firewall_bindport "$old_bind"
   save_state
   restart_service
   print_result
