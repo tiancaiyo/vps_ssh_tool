@@ -7,7 +7,8 @@
 #     依次做连通性检测，自动选择当前环境下可用的最优源，失败自动回退；
 #   - 下载 /tmp/install.sh 并执行，执行后校验文件与安装结果，避免把 HTML 错误页当脚本跑；
 #   - 提供 status（运行状态）、autostart（开机自启状态）、uninstall（完整卸载）子命令；
-#   - 卸载会停止并禁用服务，删除服务单元、可执行文件、安装目录、配置与日志，并做残留校验。
+#   - 卸载会停止并禁用服务，删除服务单元、可执行文件、安装目录、配置与日志，并做残留校验；
+#   - 安装后自动注册全局快捷命令 lucky，终端任意目录输入 lucky 即可打开本脚本菜单。
 #
 # 目标平台: Debian/Ubuntu/CentOS/RHEL/Rocky/Alma/Fedora/Alpine（systemd 或 OpenRC）
 #
@@ -17,6 +18,8 @@
 #   bash lucky_install.sh status              # 查看运行状态
 #   bash lucky_install.sh autostart           # 查看开机自启状态
 #   sudo bash lucky_install.sh uninstall      # 卸载（-y 免确认）
+#   sudo bash lucky_install.sh shortcut       # 注册 / 修复全局快捷命令 lucky
+#   lucky                                     # 快捷命令：直接打开交互菜单
 #   bash lucky_install.sh help                # 帮助
 # =============================================================================
 set -Eeuo pipefail
@@ -103,14 +106,24 @@ ${C_BLD}${SCRIPT_NAME} — Lucky 安装 / 状态 / 自启 / 卸载${C_RST}
   autostart    查看 Lucky 是否已设置开机自启
   uninstall    卸载 Lucky：① 停止服务并取消自启 ② 调用上游卸载逻辑
                ③ 删除程序、配置文件、日志与数据（上游默认保留配置，本脚本会删除）
+  shortcut     注册 / 修复全局快捷命令 lucky（装好后终端输入 lucky 即可打开菜单）
+  shortcut-status   查看全局快捷命令注册状态
+  shortcut-remove   移除全局快捷命令 lucky（保留 Lucky 程序本身）
   help         显示本帮助
 
 选项:
   -y, --yes         免交互确认（用于 uninstall）
   -f, --force       已安装时直接重装（install）
       --purge-user  卸载时一并删除 lucky 系统用户（默认保留）
+      --no-shortcut 安装后不自动注册全局快捷命令 lucky
+      --keep-shortcut 卸载时保留全局快捷命令 lucky
   -q, --quiet       安静模式
   -h, --help        显示本帮助
+
+全局快捷命令:
+  install 成功后会自动在 /usr/local/bin/lucky 注册包装命令，
+  并写入 /etc/profile.d/lucky-shortcut.sh 兜底（bash/zsh/sh/dash/ash/fish 均可用）。
+  之后在任意终端目录输入 lucky 即可打开本脚本菜单；sudo lucky 同样可用。
 
 示例:
   sudo bash ${SCRIPT_NAME}            # 打开交互菜单
@@ -118,6 +131,7 @@ ${C_BLD}${SCRIPT_NAME} — Lucky 安装 / 状态 / 自启 / 卸载${C_RST}
   bash ${SCRIPT_NAME} status
   bash ${SCRIPT_NAME} autostart
   sudo bash ${SCRIPT_NAME} uninstall -y
+  sudo bash ${SCRIPT_NAME} shortcut   # 单独注册 / 修复快捷键 lucky
 EOF
 }
 
@@ -174,13 +188,21 @@ lucky_service_file() {
 }
 
 lucky_bin() {
-  local p unit
+  local p unit found=""
+  # 注意：Path 中的 lucky 可能是本脚本注册的快捷命令（函数或包装脚本），不能当成程序本体
   if command -v lucky >/dev/null 2>&1; then
-    command -v lucky
-    return 0
+    found="$(command -v lucky)"
+    case "$found" in
+      /*)
+        if ! shortcut_is_ours "$found"; then
+          printf '%s' "$found"
+          return 0
+        fi
+        ;;
+    esac
   fi
   for p in "${BIN_CANDIDATES[@]}"; do
-    if [[ -x "$p" ]]; then printf '%s' "$p"; return 0; fi
+    if [[ -x "$p" ]] && ! shortcut_is_ours "$p"; then printf '%s' "$p"; return 0; fi
   done
   unit="$(lucky_service_file 2>/dev/null || true)"
   if [[ -n "$unit" && -f "$unit" ]]; then
@@ -549,7 +571,20 @@ cmd_install() {
 
   printf '\n'
   show_status_brief
+
+  # 注册全局快捷命令 lucky（--no-shortcut 可跳过；失败不影响已完成的安装）
+  if [[ "$NO_SHORTCUT" == "true" ]]; then
+    log "已指定 --no-shortcut，跳过全局快捷命令注册"
+  else
+    printf '\n%s【全局快捷命令】%s\n' "$C_BLU" "$C_RST"
+    shortcut_install || warn "快捷命令注册失败，可稍后执行：sudo bash ${SCRIPT_NAME} shortcut"
+  fi
+
   printf '\n可用命令:\n'
+  if [[ "$NO_SHORTCUT" != "true" ]] && shortcut_is_ours "$SHORTCUT_BIN"; then
+    printf '  lucky                             打开管理菜单（全局快捷命令）\n'
+    printf '  sudo lucky                        以 root 身份打开管理菜单\n'
+  fi
   printf '  bash %s status      查看运行状态\n' "$SCRIPT_NAME"
   printf '  bash %s autostart   查看开机自启状态\n' "$SCRIPT_NAME"
   printf '  sudo bash %s uninstall  卸载\n' "$SCRIPT_NAME"
@@ -670,6 +705,251 @@ cmd_autostart() {
 }
 
 # ===========================================================================
+# 全局快捷命令（lucky）
+#   目标：在终端任意目录输入 lucky 即可打开本脚本的安装/状态/自启/卸载菜单。
+#   方式：
+#     ① 在 /usr/local/bin 写入带标记的包装脚本 lucky —— 该目录默认在 PATH 中，
+#        bash / zsh / sh(dash) / ash / fish 等交互式 shell 可直接命中；
+#     ② 写入 /etc/profile.d/lucky-shortcut.sh —— 补齐 PATH，并在 lucky 名称已被
+#        Lucky 程序占用时改用 shell 函数兜底（登录 shell 生效）；
+#     ③ 系统存在 fish 时额外写入 /etc/fish/conf.d 的同名 drop-in。
+#   安全：绝不覆盖真实程序；只删除带标记的文件，卸载不影响已有安装。
+# ===========================================================================
+SHORTCUT_NAME="lucky"
+SHORTCUT_BIN="/usr/local/bin/lucky"
+SHORTCUT_SCRIPT="/usr/local/bin/lucky_install.sh"
+SHORTCUT_MARK="lucky-shortcut: managed by lucky_install.sh"
+SHORTCUT_PROFILE="/etc/profile.d/lucky-shortcut.sh"
+SHORTCUT_FISH="/etc/fish/conf.d/lucky-shortcut.fish"
+NO_SHORTCUT=false     # --no-shortcut：安装后不自动注册快捷命令
+KEEP_SHORTCUT=false   # --keep-shortcut：卸载时保留快捷命令
+
+shortcut_self() { # 输出本脚本的稳定绝对路径（优先使用已安装副本）
+  local self
+  if [[ -f "$SHORTCUT_SCRIPT" ]]; then printf '%s' "$SHORTCUT_SCRIPT"; return 0; fi
+  self="${BASH_SOURCE[0]}"
+  if command -v readlink >/dev/null 2>&1; then
+    self="$(readlink -f "$self" 2>/dev/null || printf '%s' "$self")"
+  fi
+  case "$self" in
+    /*) printf '%s' "$self" ;;
+    *)  printf '%s/%s' "${PWD:-/}" "$self" ;;
+  esac
+}
+
+shortcut_is_ours() { # $1=路径：是否为本脚本写入（含标记）的文件
+  local f="$1"
+  [[ -n "$f" && -f "$f" ]] || return 1
+  grep -qF -m1 "$SHORTCUT_MARK" "$f" 2>/dev/null
+}
+
+shortcut_is_program() { # $1=路径：真实程序（ELF 等，非脚本）返回 0
+  local magic=""
+  [[ -n "$1" && -e "$1" ]] || return 1
+  magic="$(head -c 2 "$1" 2>/dev/null || true)"
+  [[ "$magic" != "#!" ]]
+}
+
+shortcut_wrapper_body() { # $1=安装时的脚本绝对路径
+  cat <<EOF
+#!/bin/sh
+# $SHORTCUT_MARK
+# 在终端任意目录输入 lucky 即可打开 Lucky 管理菜单
+# 移除：sudo bash $SHORTCUT_SCRIPT shortcut-remove
+SCRIPT="$SHORTCUT_SCRIPT"
+[ -f "\$SCRIPT" ] || SCRIPT="$1"
+if [ ! -f "\$SCRIPT" ]; then
+    printf '未找到 lucky 管理脚本，请重新执行一键脚本安装。\n' >&2
+    exit 1
+fi
+exec bash "\$SCRIPT" "\$@"
+EOF
+}
+
+shortcut_write_wrapper() { # 写入 /usr/local/bin/lucky
+  local tmp="${SHORTCUT_BIN}.tmp.$$"
+  mkdir -p "$(dirname "$SHORTCUT_BIN")" 2>/dev/null || return 1
+  if ! shortcut_wrapper_body "$(shortcut_self)" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  chmod 755 "$tmp" 2>/dev/null || true
+  if ! mv -f "$tmp" "$SHORTCUT_BIN" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  shortcut_is_ours "$SHORTCUT_BIN"
+}
+
+shortcut_write_profile() { # $1=path|func；登录 shell（bash/zsh/sh/dash/ksh）兜底
+  local mode="${1:-path}"
+  mkdir -p "$(dirname "$SHORTCUT_PROFILE")" 2>/dev/null || return 1
+  {
+    printf '# %s\n' "$SHORTCUT_MARK"
+    printf '# 1) 确保 /usr/local/bin 在 PATH 中，使 lucky 快捷命令在登录 shell 可用\n'
+    printf 'case ":$PATH:" in\n'
+    printf '    *":/usr/local/bin:"*) ;;\n'
+    printf '    *) PATH="/usr/local/bin:$PATH"; export PATH ;;\n'
+    printf 'esac\n'
+    if [[ "$mode" == "func" ]]; then
+      printf '# 2) lucky 名称已被其他程序占用，改用 shell 函数调用管理脚本\n'
+      printf 'lucky() { bash "%s" "$@"; }\n' "$SHORTCUT_SCRIPT"
+    fi
+  } > "$SHORTCUT_PROFILE" 2>/dev/null || return 1
+  chmod 644 "$SHORTCUT_PROFILE" 2>/dev/null || true
+  return 0
+}
+
+shortcut_write_fish() { # fish 兜底配置
+  mkdir -p "$(dirname "$SHORTCUT_FISH")" 2>/dev/null || return 1
+  {
+    printf '# %s\n' "$SHORTCUT_MARK"
+    printf 'if not contains /usr/local/bin $PATH\n'
+    printf '    set -gx PATH /usr/local/bin $PATH\n'
+    printf 'end\n'
+    printf 'function lucky\n'
+    printf '    bash "%s" $argv\n' "$SHORTCUT_SCRIPT"
+    printf 'end\n'
+  } > "$SHORTCUT_FISH" 2>/dev/null || return 1
+  return 0
+}
+
+shortcut_install() { # 注册 / 修复全局快捷命令 lucky
+  need_root shortcut || return 1
+  local src mode="path" backup found=""
+
+  src="$(shortcut_self)"
+  if [[ "$src" != "$SHORTCUT_SCRIPT" ]]; then
+    if cp -f "$src" "$SHORTCUT_SCRIPT" 2>/dev/null; then
+      chmod 755 "$SHORTCUT_SCRIPT" 2>/dev/null || true
+      log "已安装管理脚本副本：${SHORTCUT_SCRIPT}"
+    else
+      warn "未能写入 ${SHORTCUT_SCRIPT}，快捷命令将直接调用：${src}"
+    fi
+  fi
+
+  if [[ -e "$SHORTCUT_BIN" || -L "$SHORTCUT_BIN" ]]; then
+    if shortcut_is_ours "$SHORTCUT_BIN"; then
+      log "快捷命令已存在，将覆盖更新：${SHORTCUT_BIN}"
+    elif shortcut_is_program "$SHORTCUT_BIN"; then
+      warn "检测到 ${SHORTCUT_BIN} 是 Lucky 程序本体，不覆盖该文件"
+      warn "改为在 shell 启动配置中注册 lucky 函数（重开登录终端后生效）"
+      mode="func"
+    else
+      backup="${SHORTCUT_BIN}.bak.$(date +%Y%m%d%H%M%S)"
+      if cp -f "$SHORTCUT_BIN" "$backup" 2>/dev/null; then
+        log "已备份同名文件：${backup}"
+      fi
+    fi
+  fi
+
+  if [[ "$mode" == "path" ]]; then
+    if shortcut_write_wrapper; then
+      ok "已注册全局快捷命令：${SHORTCUT_BIN}"
+    else
+      warn "写入 ${SHORTCUT_BIN} 失败，改用 shell 函数兜底"
+      mode="func"
+    fi
+  fi
+
+  shortcut_write_profile "$mode" || warn "写入 ${SHORTCUT_PROFILE} 失败（不影响 PATH 中的快捷命令）"
+  if [[ "$mode" == "func" ]]; then
+    if [[ -d /etc/fish || -d /usr/share/fish ]]; then
+      shortcut_write_fish || warn "写入 ${SHORTCUT_FISH} 失败"
+    fi
+  fi
+
+  found="$(command -v "$SHORTCUT_NAME" 2>/dev/null || true)"
+  printf '\n%s--------------- 快捷命令状态 ---------------%s\n' "$C_BLD" "$C_RST"
+  printf '  %-14s: %s\n' "命令名称" "$SHORTCUT_NAME"
+  if [[ "$mode" == "func" ]]; then
+    printf '  %-14s: %s\n' "命令载体" "shell 函数（${SHORTCUT_PROFILE}）"
+  else
+    printf '  %-14s: %s\n' "命令路径" "$SHORTCUT_BIN"
+  fi
+  if [[ -f "$SHORTCUT_SCRIPT" ]]; then
+    printf '  %-14s: %s\n' "管理脚本" "$SHORTCUT_SCRIPT"
+  else
+    printf '  %-14s: %s\n' "管理脚本" "未安装（直接调用 $src）"
+  fi
+  printf '  %-14s: %s\n' "PATH 解析" "${found:-未找到（重开终端后重试）}"
+  if [[ "$mode" == "func" ]]; then
+    printf '  %-14s: %s\n' "生效方式" "重开登录终端（或 source ~/.bashrc）后输入 lucky"
+  else
+    printf '  %-14s: %s\n' "生效方式" "重开终端（或直接）输入 lucky"
+  fi
+  printf '%s--------------------------------------------%s\n' "$C_BLD" "$C_RST"
+  printf '支持 bash / zsh / sh(dash) / ash / fish 交互式终端，sudo lucky 同样可用。\n'
+  return 0
+}
+
+shortcut_status() { # 查看快捷命令注册情况
+  local found=""
+  found="$(command -v "$SHORTCUT_NAME" 2>/dev/null || true)"
+  printf '\n%s============ Lucky 快捷命令状态 ============%s\n' "$C_BLD" "$C_RST"
+  if shortcut_is_ours "$SHORTCUT_BIN"; then
+    printf '  %-14s: %s已注册%s（%s）\n' "快捷命令" "$C_GRN" "$C_RST" "$SHORTCUT_BIN"
+  elif [[ -e "$SHORTCUT_BIN" ]]; then
+    printf '  %-14s: %s被其他程序占用%s（%s）\n' "快捷命令" "$C_YEL" "$C_RST" "$SHORTCUT_BIN"
+  else
+    printf '  %-14s: %s未注册%s\n' "快捷命令" "$C_YEL" "$C_RST"
+  fi
+  printf '  %-14s: %s\n' "PATH 解析" "${found:-未找到}"
+  if shortcut_is_ours "$SHORTCUT_PROFILE"; then
+    printf '  %-14s: %s\n' "登录 shell 配置" "已写入 ${SHORTCUT_PROFILE}"
+  else
+    printf '  %-14s: %s\n' "登录 shell 配置" "未写入"
+  fi
+  if shortcut_is_ours "$SHORTCUT_FISH"; then
+    printf '  %-14s: %s\n' "fish 配置" "已写入 ${SHORTCUT_FISH}"
+  else
+    printf '  %-14s: %s\n' "fish 配置" "未写入"
+  fi
+  if [[ -f "$SHORTCUT_SCRIPT" ]]; then
+    printf '  %-14s: %s\n' "管理脚本" "$SHORTCUT_SCRIPT"
+  else
+    printf '  %-14s: %s\n' "管理脚本" "未安装"
+  fi
+  printf '%s============================================%s\n' "$C_BLD" "$C_RST"
+  if shortcut_is_ours "$SHORTCUT_BIN"; then return 0; fi
+  shortcut_is_ours "$SHORTCUT_PROFILE"
+}
+
+shortcut_remove() { # 移除本脚本写入的快捷命令与配置（不动真实程序）
+  need_root shortcut-remove || return 1
+  local rc=0 f
+  if shortcut_is_ours "$SHORTCUT_BIN"; then
+    if rm -f -- "$SHORTCUT_BIN" 2>/dev/null; then
+      ok "已删除快捷命令：${SHORTCUT_BIN}"
+    else
+      warn "删除失败：${SHORTCUT_BIN}"
+      rc=1
+    fi
+  elif [[ -e "$SHORTCUT_BIN" || -L "$SHORTCUT_BIN" ]]; then
+    log "保留 ${SHORTCUT_BIN}（不是本脚本写入的文件）"
+  else
+    log "未发现快捷命令 ${SHORTCUT_BIN}"
+  fi
+  for f in "$SHORTCUT_PROFILE" "$SHORTCUT_FISH"; do
+    if shortcut_is_ours "$f"; then
+      if rm -f -- "$f" 2>/dev/null; then
+        log "已删除：$f"
+      else
+        warn "删除失败：$f"
+        rc=1
+      fi
+    fi
+  done
+  if [[ -f "$SHORTCUT_SCRIPT" ]]; then
+    log "保留管理脚本副本：${SHORTCUT_SCRIPT}（如需删除：rm -f ${SHORTCUT_SCRIPT}）"
+  fi
+  if (( rc == 0 )); then
+    ok "全局快捷命令 lucky 已移除"
+  fi
+  return $rc
+}
+
+# ===========================================================================
 # 卸载
 # ===========================================================================
 confirm_uninstall() {
@@ -685,6 +965,7 @@ confirm_uninstall() {
   printf '  - 配置文件      : %s\n' "$(lucky_conf_files | tr '\n' ' ' || true)"
   printf '  - 日志/临时文件 : /var/log/lucky*、/tmp/install.sh、/tmp/lucky-install-v3.*、/tmp/lucky-uninstall.*.log\n'
   printf '  - crontab       : 含 lucky 的自启/保活条目\n'
+  printf '  - 快捷命令      : %s（本脚本注册，--keep-shortcut 可保留）\n' "$SHORTCUT_BIN"
   printf '%s注意：本脚本会同时删除配置文件与业务数据（上游卸载默认保留），删除后无法恢复。%s\n' \
     "$C_YEL" "$C_RST"
   printf '确认卸载 Lucky 吗？[y/N]: '
@@ -1064,6 +1345,14 @@ cmd_uninstall() {
     confirm_uninstall || { printf '已取消卸载。\n'; return 0; }
   fi
 
+  # 先移除本脚本注册的全局快捷命令（只删带标记的文件，不影响 Lucky 程序本身）
+  if [[ "$KEEP_SHORTCUT" == "true" ]]; then
+    log "已指定 --keep-shortcut，保留全局快捷命令 lucky"
+  else
+    printf '\n%s[0/3] 移除全局快捷命令 lucky%s\n' "$C_BLD" "$C_RST"
+    shortcut_remove || warn "快捷命令移除不完整，可稍后执行：sudo bash ${SCRIPT_NAME} shortcut-remove"
+  fi
+
   printf '\n%s开始卸载 Lucky：停止服务 → 上游卸载 → 清理文件与配置%s\n' "$C_BLD" "$C_RST"
 
   local rc_stop=0 rc_up=0 rc_purge=0 left=0 p remain_pid
@@ -1166,6 +1455,8 @@ show_menu() {
   printf '  2) 查看运行状态\n'
   printf '  3) 查看开机自启状态\n'
   printf '  4) 卸载 Lucky\n'
+  printf '  5) 注册 / 修复全局快捷命令 lucky\n'
+  printf '  6) 移除全局快捷命令 lucky\n'
   printf '  0) 退出\n'
   printf '%s================================================%s\n' "$C_BLD" "$C_RST"
 }
@@ -1179,7 +1470,7 @@ menu_loop() {
   local choice
   while true; do
     show_menu
-    printf '%s请输入选项%s [0-4]: ' "$C_BLD" "$C_RST"
+    printf '%s请输入选项%s [0-6]: ' "$C_BLD" "$C_RST"
     # 读不到输入（如管道结束 / Ctrl-D）时直接退出，避免死循环
     if ! IFS= read -r choice; then
       printf '\n'
@@ -1206,15 +1497,25 @@ menu_loop() {
         cmd_uninstall || true
         menu_pause
         ;;
+      5)
+        printf '\n'
+        shortcut_install || true
+        menu_pause
+        ;;
+      6)
+        printf '\n'
+        shortcut_remove || true
+        menu_pause
+        ;;
       0|q|Q|quit|exit)
         printf '已退出。\n'
         return 0
         ;;
       "")
-        printf '%s✗ 输入不能为空，请输入 0-4 之间的数字%s\n' "$C_RED" "$C_RST"
+        printf '%s✗ 输入不能为空，请输入 0-6 之间的数字%s\n' "$C_RED" "$C_RST"
         ;;
       *)
-        printf '%s✗ 无效选项 "%s"，请输入 0-4 之间的数字%s\n' "$C_RED" "$choice" "$C_RST"
+        printf '%s✗ 无效选项 "%s"，请输入 0-6 之间的数字%s\n' "$C_RED" "$choice" "$C_RST"
         ;;
     esac
   done
@@ -1231,6 +1532,8 @@ main() {
       -y|--yes)      ASSUME_YES=true ;;
       -f|--force)    FORCE=true ;;
       --purge-user)  PURGE_USER=true ;;
+      --no-shortcut)   NO_SHORTCUT=true ;;
+      --keep-shortcut) KEEP_SHORTCUT=true ;;
       -q|--quiet)    QUIET=true ;;
       -h|--help)     usage; return 0 ;;
       --)            shift; while [[ $# -gt 0 ]]; do args+=("$1"); shift; done; break ;;
@@ -1247,6 +1550,9 @@ main() {
     status|s)       cmd_status ;;
     autostart|auto|enable-status) cmd_autostart ;;
     uninstall|remove|rm) cmd_uninstall ;;
+    shortcut|short|install-shortcut) shortcut_install ;;
+    shortcut-status|short-status) shortcut_status ;;
+    shortcut-remove|remove-shortcut|uninstall-shortcut) shortcut_remove ;;
     help|-h|--help) usage ;;
     *) die "未知命令: $cmd（使用 help 查看帮助）" ;;
   esac
