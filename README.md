@@ -26,6 +26,8 @@
 
 **架构支持（frp 组件）**：x86_64(amd64)、aarch64(arm64)、armv7、armv6、i386(386)。
 
+**frp 配置格式**：使用 TOML（`frps.toml`，frp v0.52.0 起），脚本生成的配置包含 `bindAddr`、`bindPort`、`webServer.addr`、`subdomainHost` 等字段，可在操作面板 `2)` 直接修改。
+
 ## 快速开始
 
 ### 一键运行
@@ -96,8 +98,11 @@ apk add curl wget bash
 本仓库集成了 frp 服务端（frps）一体化管理脚本 `frp.sh`，用于把内网服务（TCP / UDP / HTTP / HTTPS）通过 VPS 暴露到公网。
 
 - 主菜单新增 `17. frp内网穿透 ▶`，可安装 / 重装、打开操作面板、查看状态、卸载；
-- 安装走交互式向导（端口、账户、token、传输层、TLS 等，直接回车即采用推荐默认值）；
+- 安装走交互式向导，**每个参数都带备注**说明作用与含义（端口、账户、token、传输层、泛域名等），直接回车即采用推荐默认值；
 - 提供参数化安装，适合脚本化批量部署；
+- 检测到 `ufw` 时**安装 / 改端口后自动放行** `<bindPort>/tcp`，端口始终与 `bindPort` 一致，状态展示会检查是否已放行；
+- 支持 `subdomainHost` 泛域名后缀（交互中直接回车即为空，不启用）；
+- **Dashboard 默认监听 `127.0.0.1`**，即默认只允许本机访问；需公网访问时走反向代理端口，或改为 `0.0.0.0` 并配合安全组限制来源 IP；
 - 安装完成后生成快捷命令 `frp`，任意位置输入即可呼出操作面板；
 - 卸载仅影响 frp 自身：停止并删除 frps 服务、安装目录、配置文件与 `frp` 快捷命令。
 
@@ -107,12 +112,17 @@ apk add curl wget bash
 | --- | --- | --- |
 | 安装目录 | `/opt/frps` | 含 `conf/`、`logs/`、`bin/` |
 | frpc 连接端口 | `7000` | `bindPort` |
-| Dashboard 端口 | `7500` | 访问 `http://服务器IP:7500` |
+| 服务监听地址 | `0.0.0.0` | `bindAddr`，需接受公网 frpc 接入；仅内网/反代场景可收敛为内网 IP 或 `127.0.0.1` |
+| 可选接入端口 | 未启用（空） | `vhostHTTPPort` / `vhostHTTPSPort` / `kcpBindPort` / `quicBindPort`，按需填写 |
+| Dashboard 端口 | `7500` | 地址默认 `127.0.0.1`，即 `http://127.0.0.1:7500`（仅本机） |
+| Dashboard 地址 | `127.0.0.1` | 默认仅本机可访问；公网访问请走反向代理端口，或改为 `0.0.0.0` 并用安全组限制来源 IP |
 | Dashboard 账户 | `admin` | 密码默认自动生成强密码 |
 | 鉴权 token | 自动生成 32 位 | 交互安装亦可手动填写 |
 | 运行用户 | `frp` | 可改为 `root` |
 | 日志保留 | `7` 天 | 可在面板中调整 |
 | frp 版本 | `latest` | 可指定版本号，如 `v0.61.0` |
+| 泛域名后缀 | 未启用（空） | `subdomainHost`，frpc 使用 `subdomain` 时生效，交互安装中可直接回车留空 |
+| 防火墙放行 | 自动 | 安装或改端口后执行 `ufw allow <bindPort>/tcp`，端口始终与 `bindPort` 一致，状态页可检查是否已放行 |
 
 ### 常用命令
 
@@ -132,6 +142,46 @@ sudo bash frp.sh install -p 7000 -w 7500 -u admin -P 'Str0ng!Pass#2024'
 ```
 
 > **客户端注意**：frpc 需配置与 frps 相同的 `auth.token`；frps 开启 `--tls-force` 时，frpc 必须 `transport.tls.enable = true`（v0.50.0 起默认开启）。
+
+### 操作面板
+
+`frp` 或 `sudo bash frp.sh` 打开面板：
+
+| 编号 | 功能 | 编号 | 功能 |
+| --- | --- | --- | --- |
+| `1` | 安装 / 重新安装 frps（逐项设置） | `6` | 重启服务 |
+| `2` | 手动修改配置（端口 / 账户 / 密码 / token 等） | `7` | 查看日志 |
+| `3` | 查看配置与运行状态（含开机自启、ufw 放行） | `8` | 卸载 frps |
+| `4` | 启动服务 | `9` | 安装 / 修复 `frp` 快捷命令 |
+| `5` | 停止服务 | `10` | 检查并更新 frps（保留现有配置） |
+
+### 参数化安装选项
+
+| 选项 | 说明 | 默认值 |
+| --- | --- | --- |
+| `-r, --root-dir <dir>` | 安装根目录（含 `conf/` `logs/` `bin/`） | `/opt/frps` |
+| `-v, --version <ver>` | frp 版本，可固定为 `vX.Y.Z` | `latest` |
+| `-p, --bind-port <port>` | frps 主服务端口（frpc 连接用） | `7000` |
+| `-w, --web-port <port>` | Dashboard 端口 | `7500` |
+| `--web-addr <ip>` | Dashboard 监听地址 | `127.0.0.1` |
+| `-u, --admin-user <name>` | Dashboard 登录账户 | `admin` |
+| `-P, --admin-password <pwd>` | Dashboard 登录密码 | 自动生成强密码 |
+| `-t, --token <token>` | frpc 连接使用的 `auth.token` | 自动生成 32 位 |
+| `--run-user <user>` | 服务运行用户（`root` 表示以 root 运行） | `frp` |
+| `--log-max-days <n>` | 日志保留天数 | `7` |
+| `--tls-force` / `--no-tls-force` | 强制 TLS / 关闭强制 TLS | 关闭 |
+| `--checksum <sha256>` | 校验安装包 SHA256 | 不校验 |
+| `--download-base <url>` | 安装包下载前缀（镜像 / 代理） | GitHub Releases |
+| `-f, --force` | 强制重装并覆盖配置（旧配置会备份） | — |
+
+### 安全基线（建议全部满足）
+
+- **强 token**：`auth.token` 使用 32 位以上随机串，所有 frpc 保持一致并定期轮换；
+- **强制 TLS**：开启 `transport.tls.force`，frpc 侧配置 `trustedCaFile` 固定 CA，避免"只加密不认证"；
+- **Dashboard 收敛**：保持默认 `127.0.0.1`，经 SSH 隧道或反向代理访问，不直接把 `7500` 暴露到公网；
+- **入口最小化**：安全组只放行 `bindPort` 与真实业务端口，尽量限制来源 IP；
+- **监听收敛**：纯内网或前置反代场景，把 `bindAddr`（及 `proxyBindAddr`）改为内网 IP 或 `127.0.0.1`；
+- **运行身份**：以非 root 用户（默认 `frp`）运行，缩小被攻破后的影响范围。
 
 ## Lucky 反向代理 / 内网穿透（可选组件）
 
@@ -226,6 +276,22 @@ sudo bash frp.sh                                     # 打开 frp 面板，选�
 **Q8：如何更新脚本本身？**
 
 在主菜单选择 `00. 脚本更新`；frp 组件可在操作面板 `10) 检查并更新 frps`（保留现有配置）。
+
+**Q9：Dashboard 打不开 / 浏览器提示连接被拒绝？**
+
+默认只监听 `127.0.0.1`。先在服务器本机验证 `curl -I http://127.0.0.1:7500`；远程访问用 SSH 隧道 `ssh -L 7500:127.0.0.1:7500 root@服务器`，再访问 `http://127.0.0.1:7500`；确需公网直连时，在面板 `2) 手动修改配置` 把地址改为 `0.0.0.0`，并用安全组只放行可信 IP。
+
+**Q10：`ufw` 里已放行，frpc 还是连不上？**
+
+`frp status` 会检查放行端口是否等于当前 `bindPort`。若改过端口，旧规则不会自动删除，需在面板 `2)` 保存一次配置以同步新端口；同时确认云厂商安全组也放行了同一端口，且来源 IP 包含 frpc 的出口地址。
+
+**Q11：frps 启动失败，日志报 `cannot assign requested address`？**
+
+`bindAddr` 填了本机不存在的地址（云上公网 IP 多为 NAT 映射，网卡上只有私网 IP）。改为 `0.0.0.0` 或实际存在的网卡 IP，重启服务即可。
+
+**Q12：frpc 配了 `subdomain` 但访问不到？**
+
+需要同时满足：frps 配置了 `subdomainHost`（如 `example.com`）、已启用 `vhostHTTPPort` 或 `vhostHTTPSPort`、并且域名的泛解析 `*.example.com` 已指向 frps。三者缺一都会失败。
 
 ## 贡献指南
 
