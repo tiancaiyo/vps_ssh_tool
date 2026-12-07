@@ -45,8 +45,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/
 # 单独安装 Lucky（安装 / 状态 / 自启 / 卸载）
 bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh)
 ```
-#openwrt路由器安装
+```bash
+# openwrt路由器安装
 URL="http://release.66666.host"; curl -o /tmp/install.sh "$URL/install.sh" && sh /tmp/install.sh "$URL"
+```
 ### 安装依赖
 
 提示没有 `curl` 或 `wget` 时，按系统选择一条执行：
