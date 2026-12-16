@@ -40,10 +40,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/
 bash <(curl -fsSL ssh_tool.eooce.com)
 
 # 单独安装 frp（frps 服务端，独立安装/管理）
-bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh)
+curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh -o frp.sh && sudo bash frp.sh
 
 # 单独安装 Lucky（安装 / 状态 / 自启 / 卸载）
-bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh)
+curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh -o lucky_install.sh && sudo bash lucky_install.sh
 ```
 ```bash
 # openwrt路由器安装
