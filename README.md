@@ -51,7 +51,7 @@ URL="http://release.66666.host"; curl -o /tmp/install.sh "$URL/install.sh" && sh
 ```
 ```bash
 # 安装openlist
-bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/install-openlist.sh)
+curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/install-openlist.sh -o install-openlist.sh && sudo bash install-openlist.sh
 ```
 ### 安装依赖
 
