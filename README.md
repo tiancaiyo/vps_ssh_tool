@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh 
 
 # 单独安装 Lucky（安装 / 状态 / 自启 / 卸载）
 curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh -o lucky_install.sh && sudo bash lucky_install.sh
-```
+
 ```bash
 # openwrt路由器安装
 URL="http://release.66666.host"; curl -o /tmp/install.sh "$URL/install.sh" && sh /tmp/install.sh "$URL"
