@@ -7,7 +7,7 @@
 ## 功能特性
 
 - **单一入口**：`ssh_tool.sh` 一个脚本覆盖 18 个功能模块，无需记忆多个脚本地址；
-- **免落地运行**：`bash <(curl -fsSL ...)` 直接拉取执行，无需先下载到本地；
+- **下载代理**：涉及 GitHub 文件下载时统一使用 `https://gh-proxy.com/` 代理前缀（详细说明见下文“GitHub 下载代理说明”）；
 - **可选组件化**：frp、Lucky 均为独立组件，不安装不影响其他功能，安装后可随时查看状态或卸载；
 - **快捷命令**：主菜单快捷键 `k`、frp 管理命令 `frp`、Lucky 管理命令 `lucky`；
 - **多系统适配**：Debian、Ubuntu、CentOS、Rocky、Alma、Fedora、Amazon、Oracle、Alpine；
@@ -34,7 +34,7 @@
 
 ```bash
 # 本仓库版本（含 frp / Lucky 集成，推荐）
-bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/ssh_tool.sh)
+bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/ssh_tool.sh)
 ```
 ```bash
 # 上游原版（不含 frp / Lucky 集成）
@@ -42,11 +42,11 @@ bash <(curl -fsSL ssh_tool.eooce.com)
 ```
 ```bash
 # 单独安装 frp（frps 服务端，独立安装/管理）
-curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh -o frp.sh && sudo bash frp.sh
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh -o frp.sh && sudo bash frp.sh
 ```
 ```bash
 # 单独安装 Lucky（安装 / 状态 / 自启 / 卸载）
-curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh -o lucky_install.sh && sudo bash lucky_install.sh
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh -o lucky_install.sh && sudo bash lucky_install.sh
 ```
 ```bash
 # openwrt路由器安装
@@ -54,8 +54,64 @@ URL="http://release.66666.host"; curl -o /tmp/install.sh "$URL/install.sh" && sh
 ```
 ```bash
 # 安装openlist
-curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/install-openlist.sh -o install-openlist.sh && sudo bash install-openlist.sh
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/install-openlist.sh -o install-openlist.sh && sudo bash install-openlist.sh
 ```
+
+### GitHub 下载代理说明
+
+本仓库涉及 GitHub 文件下载的安装命令与自维护脚本统一使用代理前缀：
+
+```text
+代理前缀：https://gh-proxy.com/
+拼接规则：代理前缀 + 原始 GitHub URL（保留原始 URL 中的 https://）
+```
+
+**适用场景**
+
+- raw 文件：仓库中的脚本、配置、说明文档等，例如 `https://raw.githubusercontent.com/...`；
+- Release 资源：GitHub Releases 中的安装包、二进制压缩包、校验文件（如 `md5.txt`）等；
+- 其他公开文件下载：公开仓库的归档包 / 直接文件下载地址（是否可用取决于代理服务本身的支持范围）。
+
+**不适用场景**
+
+- GitHub API（`https://api.github.com/...`）：脚本查询最新版本、Release 元数据仍直连 API；
+- 私有仓库或需要登录/Token 的资源；
+- `git clone` / `git push` 等 Git 协议操作；
+- Issue、PR、Actions 页面等非文件下载地址。
+
+**使用示例**
+
+```bash
+# raw 文件：下载本仓库脚本
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/install-openlist.sh -o install-openlist.sh
+
+# release 资源：下载 OpenList 安装包（<TAG> 如 v4.2.10）
+curl -fL -o openlist-linux-amd64.tar.gz \
+  "https://gh-proxy.com/https://github.com/OpenListTeam/OpenList/releases/download/<TAG>/openlist-linux-amd64.tar.gz"
+
+# release 校验文件
+curl -fsSL -o md5.txt \
+  "https://gh-proxy.com/https://github.com/OpenListTeam/OpenList/releases/download/<TAG>/md5.txt"
+```
+
+**脚本中的代理支持**
+
+- `install-openlist.sh`：OpenList Release 安装包与 `md5.txt` 默认通过 `https://gh-proxy.com/` 下载；
+  - `OPENLIST_GH_PROXY=<代理前缀>`：替换默认代理；
+  - `OPENLIST_GH_PROXY=`（置空）：关闭代理，直连 GitHub；
+  - `OPENLIST_DOWNLOAD_MIRROR=<镜像前缀>`：使用自定义镜像（地址为 `<镜像前缀>/<TAG>/<ASSET>`，优先于代理）；
+  - 下载后仍会强制进行 MD5 校验，校验不通过会中止安装。
+- `frp.sh`：Release 安装包默认下载前缀为 `https://gh-proxy.com/https://github.com/fatedier/frp/releases/download`，
+  也可通过 `--download-base <镜像前缀>` 覆盖。
+
+**注意事项**
+
+- 仅适用于公开资源，请勿通过第三方代理传输私密代码、账号、Token 或敏感文件；
+- 代理的可用性、下载速度和稳定性依赖第三方服务，可能出现限流、超时、失效或返回错误内容，本仓库无法保证其持续可用；
+- 若代理不可用，可更换其他代理前缀、使用自建代理/镜像，或关闭代理直连 GitHub；
+- 通过代理下载安装包后，请保留并校验官方发布的 MD5/哈希值，不要跳过完整性校验；
+- 第三方代理可能会记录访问日志或缓存文件，请自行评估信任风险。
+
 ### 安装依赖
 
 提示没有 `curl` 或 `wget` 时，按系统选择一条执行：

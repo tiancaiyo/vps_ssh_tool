@@ -16,7 +16,7 @@ skyblue='\e[1;96m'
 create_shortcut() {
     wrapper_content='#!/bin/bash
 # 在线获取最新脚本并执行
-SCRIPT_URL="https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/ssh_tool.sh"
+SCRIPT_URL="https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/ssh_tool.sh"
 TEMP_SCRIPT="/tmp/ssh_tool_latest.sh"
 
 # 下载最新脚本（屏蔽输出）
@@ -202,7 +202,7 @@ main_menu() {
 # frp 内网穿透（独立可选组件，不影响工具包其他功能）
 # ============================================================
 FRP_MANAGER="/usr/local/bin/frp-manager.sh"
-FRP_RAW_URL="https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh"
+FRP_RAW_URL="https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh"
 
 frp_root() {
     [ -f /etc/frp-manager.conf ] || return 1
@@ -380,7 +380,7 @@ frp_menu() {
 # ============================================================
 LUCKY_INSTALLER_NAME="lucky_install.sh"
 LUCKY_INSTALLER="/tmp/lucky_install.sh"
-LUCKY_INSTALLER_RAW="https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh"
+LUCKY_INSTALLER_RAW="https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh"
 
 # 记录 ssh_tool.sh 自身所在目录（供直接运行本仓库脚本时复用同目录文件）
 SSH_TOOL_DIR=""

@@ -58,7 +58,8 @@ DEFAULT_MAX_POOL_COUNT=5
 DEFAULT_TCP_MUX_KEEPALIVE_INTERVAL=60
 DEFAULT_TCP_KEEPALIVE=7200
 DEFAULT_HEARTBEAT_TIMEOUT=90
-DEFAULT_DOWNLOAD_BASE="https://github.com/fatedier/frp/releases/download"
+# Release 安装包默认经 gh-proxy 代理下载（拼接规则：代理前缀 + 原始 GitHub URL）；可用 --download-base 覆盖
+DEFAULT_DOWNLOAD_BASE="https://gh-proxy.com/https://github.com/fatedier/frp/releases/download"
 GITHUB_API_LATEST="https://api.github.com/repos/fatedier/frp/releases/latest"
 
 SERVICE_UNIT="/etc/systemd/system/${FRPS_SERVICE}.service"

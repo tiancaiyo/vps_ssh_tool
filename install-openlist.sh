@@ -26,6 +26,7 @@
 # 用法：
 #   sudo bash install-openlist.sh
 #   OPENLIST_VERSION=v4.2.10 sudo -E bash install-openlist.sh   # 指定版本
+#   OPENLIST_GH_PROXY= sudo -E bash install-openlist.sh   # 置空可关闭代理直连 GitHub
 #   OPENLIST_DOWNLOAD_MIRROR=https://mirror.example.com/openlist sudo -E bash install-openlist.sh
 #
 # 支持发行版：Ubuntu / Debian / CentOS / RHEL / Rocky / AlmaLinux / Fedora /
@@ -48,15 +49,23 @@
 #      cp、chmod、mktemp、uname；缺失时 [FAIL] 并给出对应包管理器安装命令。
 #   7. 网络与端口：解析版本时检测 GitHub 可达性；端口校验 1-65535 及占用情况。
 #
-# 二、下载来源
-#   - 版本解析 API：https://api.github.com/repos/OpenListTeam/OpenList/releases/latest
-#   - 指定版本 API：https://api.github.com/repos/OpenListTeam/OpenList/releases/tags/<TAG>
-#   - 默认下载源（GitHub Releases）：
-#       https://github.com/OpenListTeam/OpenList/releases/download/<TAG>/<ASSET>
-#   - 校验文件：同目录 md5.txt（musl 系统优先 md5-linux-musl.txt），下载后强制比对 MD5，
-#     不一致立即中止；校验文件不可用时 [WARN] 后继续。
-#   - 可选镜像：设置 OPENLIST_DOWNLOAD_MIRROR 后，下载地址为
-#       <OPENLIST_DOWNLOAD_MIRROR>/<TAG>/<ASSET>（目录结构与 GitHub Release 一致）。
+# 二、下载来源与 GitHub 代理
+#   - 版本解析 API（直连，不走文件代理）：
+#       https://api.github.com/repos/OpenListTeam/OpenList/releases/latest
+#       https://api.github.com/repos/OpenListTeam/OpenList/releases/tags/<TAG>
+#   - 默认下载代理前缀：https://gh-proxy.com/
+#   - 拼接规则：代理地址 + 原始 GitHub URL（保留原始 URL 的 https://）
+#       原始 release URL：https://github.com/OpenListTeam/OpenList/releases/download/<TAG>/<ASSET>
+#       实际下载 URL  ：https://gh-proxy.com/https://github.com/OpenListTeam/OpenList/releases/download/<TAG>/<ASSET>
+#       raw 文件示例  ：https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/install-openlist.sh
+#   - 适用场景：公开仓库的 raw 文件（脚本/配置）、GitHub Release 安装包与校验文件等文件下载。
+#   - 不适用场景：GitHub API（api.github.com）、私有仓库资源、git clone/push、Issue/PR 网页。
+#   - 校验文件：同目录 md5.txt（musl 系统优先 md5-linux-musl.txt），与安装包走同一代理前缀，
+#     下载后强制比对 MD5，不一致立即中止；校验文件不可用时 [WARN] 后继续。
+#   - 覆盖方式：OPENLIST_GH_PROXY=<代理前缀> 可替换默认代理；OPENLIST_GH_PROXY= 置空则直连；
+#     设置 OPENLIST_DOWNLOAD_MIRROR 时优先使用自定义镜像 <镜像前缀>/<TAG>/<ASSET>。
+#   - 注意事项：代理仅适用于公开资源；其可用性、速度与稳定性依赖第三方服务，可能失效或限流，
+#     请勿通过代理传输私密/敏感内容；如代理不可用可关闭或更换代理，脚本仍会强制校验 MD5。
 #
 # 三、版本匹配规则
 #   - 未指定 OPENLIST_VERSION 时取最新稳定版（releases/latest）；API 不可用时回退
@@ -70,7 +79,7 @@
 # 四、错误处理与失败提示
 #   - 所有失败均输出 [FAIL] 前缀的中文原因、当前检测值与处理建议。
 #   - 下载失败会提示 URL、版本、资产名、下载工具，并给出检查网络/代理、
-#     设置 OPENLIST_DOWNLOAD_MIRROR、指定 OPENLIST_VERSION 等建议。
+#     设置 OPENLIST_GH_PROXY / OPENLIST_DOWNLOAD_MIRROR、指定 OPENLIST_VERSION 等建议。
 #   - 未预期命令失败由 ERR trap 捕获并报告行号与退出码；临时文件由 EXIT trap 清理。
 #   - 服务启动/健康检查失败时输出服务状态与最近日志的排查命令。
 #
@@ -86,12 +95,13 @@ fi
 
 set -Eeuo pipefail
 
-SCRIPT_VERSION="1.7.0"
+SCRIPT_VERSION="1.7.1"
 REPO="OpenListTeam/OpenList"
 SERVICE_NAME="openlist"
 DEFAULT_USER="admin"
 DEFAULT_PORT="5244"
 DEFAULT_INSTALL_DIR="/opt/openlist"
+DEFAULT_GH_PROXY="https://gh-proxy.com/"
 
 # 服务器配置要求
 MIN_MEM_MB=256
@@ -188,11 +198,16 @@ OpenList 一键安装脚本 v${SCRIPT_VERSION}
   7. 配置参数：登录账户、登录密码、默认端口（1-65535 且未占用）、安装目录
      （默认 /opt/openlist，数据保存在 /opt/openlist/data；可手动输入其他绝对路径覆盖）。
 
-下载来源、缓存与版本匹配：
-  - 默认下载源：GitHub Releases
-      https://github.com/OpenListTeam/OpenList/releases/download/<TAG>/<ASSET>
-  - 最新版本解析：https://api.github.com/repos/OpenListTeam/OpenList/releases/latest
-  - 可选镜像：OPENLIST_DOWNLOAD_MIRROR，地址为 <镜像前缀>/<TAG>/<ASSET>
+下载来源、GitHub 代理与缓存：
+  - 版本解析 API（直连）：https://api.github.com/repos/OpenListTeam/OpenList/releases/latest
+  - 默认 GitHub 代理前缀：https://gh-proxy.com/
+  - 拼接规则：代理前缀 + 原始 GitHub URL
+      release 示例：https://gh-proxy.com/https://github.com/OpenListTeam/OpenList/releases/download/<TAG>/<ASSET>
+      raw 文件示例：https://gh-proxy.com/https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/install-openlist.sh
+  - 适用：公开仓库 raw 文件、Release 安装包/校验文件等；不适用于 GitHub API、私有仓库、git 操作。
+  - 覆盖方式：OPENLIST_GH_PROXY=<代理前缀>（置空则直连 GitHub）；
+    OPENLIST_DOWNLOAD_MIRROR=<镜像前缀>（地址为 <镜像前缀>/<TAG>/<ASSET>）
+  - 注意：代理稳定性/速度依赖第三方服务，仅用于公开资源；下载后仍强制进行 MD5 校验。
   - 本地缓存目录：<安装目录>/cache（可由 OPENLIST_CACHE_DIR 覆盖），缓存文件为
       <cache>/<ASSET>，版本/校验信息记录在 <cache>/cache.info
   - 缓存策略：本地文件存在且版本与目标一致（并通过已记录 MD5 校验）时直接复用，
@@ -207,7 +222,8 @@ OpenList 一键安装脚本 v${SCRIPT_VERSION}
 
 可选环境变量：
   OPENLIST_VERSION=vX.Y.Z        指定要安装的 OpenList 版本（默认自动获取最新稳定版）
-  OPENLIST_DOWNLOAD_MIRROR=<URL> 指定与 GitHub Release 目录结构一致的下载镜像前缀
+  OPENLIST_GH_PROXY=<URL>        覆盖 GitHub 代理前缀（默认 https://gh-proxy.com/；设为空字符串则直连）
+  OPENLIST_DOWNLOAD_MIRROR=<URL> 指定与 GitHub Release 目录结构一致的下载镜像前缀（优先于代理）
   OPENLIST_CACHE_DIR=<DIR>       覆盖默认本地缓存目录（默认 <安装目录>/cache）
 
 失败处理：
@@ -558,6 +574,17 @@ version_gt() {
   return 1
 }
 
+build_release_base() {
+  local tag="$1" mirror="${OPENLIST_DOWNLOAD_MIRROR:-}" proxy="${OPENLIST_GH_PROXY-$DEFAULT_GH_PROXY}"
+  if [ -n "$mirror" ]; then
+    printf '%s/%s' "${mirror%/}" "$tag"
+  elif [ -n "$proxy" ]; then
+    printf '%shttps://github.com/%s/releases/download/%s' "${proxy%/}/" "$REPO" "$tag"
+  else
+    printf 'https://github.com/%s/releases/download/%s' "$REPO" "$tag"
+  fi
+}
+
 resolve_release() {
   step "检查网络并解析 OpenList 版本与安装包"
   local json="" tag="" api_url="" ver_input=""
@@ -602,12 +629,13 @@ resolve_release() {
   if ! ASSET="$(detect_asset)"; then
     exit 1
   fi
-  local mirror="${OPENLIST_DOWNLOAD_MIRROR:-}"
-  if [ -n "$mirror" ]; then
-    RELEASE_BASE="${mirror%/}/${TAG}"
+  RELEASE_BASE="$(build_release_base "$TAG")"
+  if [ -n "${OPENLIST_DOWNLOAD_MIRROR:-}" ]; then
     info "使用自定义下载镜像：${RELEASE_BASE}"
+  elif [ -n "${OPENLIST_GH_PROXY-$DEFAULT_GH_PROXY}" ]; then
+    info "使用 GitHub 代理下载：${RELEASE_BASE}"
   else
-    RELEASE_BASE="https://github.com/${REPO}/releases/download/${TAG}"
+    info "直连 GitHub 下载：${RELEASE_BASE}"
   fi
 
   # 若获得 Release JSON，校验当前平台资产是否存在于该版本
@@ -1039,7 +1067,7 @@ download_release() {
       err "安装包下载失败：${url}"
       err "目标版本：${TAG}；匹配资产：${ASSET}；下载工具：${HTTP_CLIENT}"
       err "可能原因：服务器无法访问 GitHub、DNS 解析失败、代理配置异常、下载超时，或该版本不存在资产 ${ASSET}。"
-      err "处理建议：检查网络/代理/DNS；设置镜像源后重试（OPENLIST_DOWNLOAD_MIRROR=<镜像前缀>）；或指定其他版本 OPENLIST_VERSION=vX.Y.Z。"
+      err "处理建议：检查网络/DNS；更换 GitHub 代理前缀（OPENLIST_GH_PROXY=<前缀>，置空可直连）或设置镜像源（OPENLIST_DOWNLOAD_MIRROR=<镜像前缀>）；或指定其他版本 OPENLIST_VERSION=vX.Y.Z。"
       exit 1
     fi
 
@@ -1923,12 +1951,7 @@ perform_update() {
   if ! ASSET="$(detect_asset)"; then
     return 1
   fi
-  local mirror="${OPENLIST_DOWNLOAD_MIRROR:-}"
-  if [ -n "$mirror" ]; then
-    RELEASE_BASE="${mirror%/}/${TAG}"
-  else
-    RELEASE_BASE="https://github.com/${REPO}/releases/download/${TAG}"
-  fi
+  RELEASE_BASE="$(build_release_base "$TAG")"
   INSTALL_DIR="$install_dir"
   DATA_DIR="${install_dir}/data"
   PORT="$(get_configured_port "$install_dir")"
