@@ -49,6 +49,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/
 # openwrt路由器安装
 URL="http://release.66666.host"; curl -o /tmp/install.sh "$URL/install.sh" && sh /tmp/install.sh "$URL"
 ```
+```bash
+# 安装openlist
+https://github.com/tiancaiyo/vps_ssh_tool
+```
 ### 安装依赖
 
 提示没有 `curl` 或 `wget` 时，按系统选择一条执行：
