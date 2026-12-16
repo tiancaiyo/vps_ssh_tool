@@ -35,16 +35,19 @@
 ```bash
 # 本仓库版本（含 frp / Lucky 集成，推荐）
 bash <(curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/ssh_tool.sh)
-
+```
+```bash
 # 上游原版（不含 frp / Lucky 集成）
 bash <(curl -fsSL ssh_tool.eooce.com)
-
+```
+```bash
 # 单独安装 frp（frps 服务端，独立安装/管理）
 curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/frp.sh -o frp.sh && sudo bash frp.sh
-
+```
+```bash
 # 单独安装 Lucky（安装 / 状态 / 自启 / 卸载）
 curl -fsSL https://raw.githubusercontent.com/tiancaiyo/vps_ssh_tool/main/lucky_install.sh -o lucky_install.sh && sudo bash lucky_install.sh
-
+```
 ```bash
 # openwrt路由器安装
 URL="http://release.66666.host"; curl -o /tmp/install.sh "$URL/install.sh" && sh /tmp/install.sh "$URL"
